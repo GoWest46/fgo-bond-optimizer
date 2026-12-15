@@ -12,7 +12,24 @@ export interface CharacterFromDB {
   traits: CharacterTrait[];
 }
 
-export type CharacterForm = '1' | '2' | '3' | 'costume';
+export interface CraftEssenceFromDB {
+  id: string | number;
+  name: string;
+  cost?: number;
+  [key: string]: unknown;
+}
+
+// '0' = Ascension 1 (default), '1' = Ascension 2, '2' = Ascension 3, ou 'costume:...'
+export type CharacterForm = '0' | '1' | '2' | (string & {});
+
+export interface FormOptionGroup {
+  /** Valor de menor prioridade do grupo que será salvo em `form` na ficha (ex: '0' ou 'costume:3013300') */
+  formValue: CharacterForm;
+  /** Rótulo fundido exibido ao lado do switch (ex: "Ascension 1 e 2, Costume") */
+  label: string;
+  /** Traits ativas especificamente nesta forma (common + traits deste contexto) */
+  activeTraits: CharacterTrait[];
+}
 
 export interface PartyCharacterData {
   name: string;
@@ -24,6 +41,7 @@ export interface PartyCharacterData {
 
 export type ServantSlotKey = 'sSlot1' | 'sSlot2' | 'sSlot3' | 'sSlot4' | 'sSlot5' | 'sSlot6';
 export type CESlotKey = 'ceSlot1' | 'ceSlot2' | 'ceSlot3' | 'ceSlot4' | 'ceSlot5' | 'ceSlotG';
+export type CESlotValue = ['locked'] | [string | number] | [];
 
 // Documento / Ficha individual de cada usuário
 export interface UserTeamDocument {
@@ -33,10 +51,10 @@ export interface UserTeamDocument {
   sSlot4: { char: PartyCharacterData | null };
   sSlot5: { char: PartyCharacterData | null };
   sSlot6: { char: PartyCharacterData | null };
-  ceSlot1: ['locked'] | [number] | [];
-  ceSlot2: ['locked'] | [number] | [];
-  ceSlot3: ['locked'] | [number] | [];
-  ceSlot4: ['locked'] | [number] | [];
-  ceSlot5: ['locked'] | [number] | [];
-  ceSlotG: ['locked'] | [number] | [];
+  ceSlot1: CESlotValue;
+  ceSlot2: CESlotValue;
+  ceSlot3: CESlotValue;
+  ceSlot4: CESlotValue;
+  ceSlot5: CESlotValue;
+  ceSlotG: CESlotValue;
 }

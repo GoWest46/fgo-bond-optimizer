@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Plus, ArrowLeftRight, Trash2, Settings, Sparkles, X } from 'lucide-react';
+import { Plus, ArrowLeftRight, Trash2, Settings, Sparkles, X, Lock } from 'lucide-react';
 import {
   MasterConfigModal,
   AddServantModal,
@@ -8,14 +8,17 @@ import {
   CEPoolModal,
   ChangeOrderModal,
 } from './components/modals/AppModals';
+import { getCharacterFormGroups, getCharacterFaceUrl } from './utils/characterForms';
 import type {
   CharacterFromDB,
-  CharacterForm,
+  CraftEssenceFromDB,
+  FormOptionGroup,
   ServantSlotKey,
+  CESlotKey,
   UserTeamDocument,
 } from './types/fgo';
 
-// Coloque aqui o domínio público do seu backend no Railway (sem barra no final)
+// Domínio público do backend no Railway (sem barra no final)
 const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
 
 const TEAM_STORAGE_KEY = 'fgo_user_team_document_v1';
@@ -44,7 +47,6 @@ type ActiveModalType =
   | 'ce-pool'
   | 'change-order';
 
-// Mapeia os 6 índices visuais para as chaves exatas do documento do time
 const SLOT_KEYS: ServantSlotKey[] = [
   'sSlot1',
   'sSlot2',
@@ -52,6 +54,23 @@ const SLOT_KEYS: ServantSlotKey[] = [
   'sSlot4',
   'sSlot5',
   'sSlot6',
+];
+
+const SERVANT_TO_CE_SLOT: Record<Exclude<ServantSlotKey, 'sSlot3'>, CESlotKey> = {
+  sSlot1: 'ceSlot1',
+  sSlot2: 'ceSlot2',
+  sSlot4: 'ceSlot3',
+  sSlot5: 'ceSlot4',
+  sSlot6: 'ceSlot5',
+};
+
+const ALL_CE_SLOT_KEYS: CESlotKey[] = [
+  'ceSlot1',
+  'ceSlot2',
+  'ceSlot3',
+  'ceSlot4',
+  'ceSlot5',
+  'ceSlotG',
 ];
 
 function createEmptyTeamDocument(): UserTeamDocument {
@@ -78,9 +97,11 @@ export function App() {
   const [selectedClass, setSelectedClass] = useState<GrandDuelClass>('Saber');
   const [grandSlotIndex, setGrandSlotIndex] = useState<number>(0);
 
-  // Lista de personagens vinda do Supabase via Railway
+  // Listas vindas do Supabase via Railway
   const [characters, setCharacters] = useState<CharacterFromDB[]>([]);
   const [isLoadingCharacters, setIsLoadingCharacters] = useState<boolean>(true);
+  const [craftEssences, setCraftEssences] = useState<CraftEssenceFromDB[]>([]);
+  const [isLoadingCEs, setIsLoadingCEs] = useState<boolean>(true);
 
   // Documento/Ficha individual do usuário salvo no navegador (localStorage)
   const [teamDoc, setTeamDoc] = useState<UserTeamDocument>(() => {
@@ -99,28 +120,43 @@ export function App() {
 
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [targetSlotKey, setTargetSlotKey] = useState<ServantSlotKey | null>(null);
+  const [targetCESlotKey, setTargetCESlotKey] = useState<CESlotKey | null>(null);
 
   // Persiste o documento do time no navegador sempre que for editado
   useEffect(() => {
     localStorage.setItem(TEAM_STORAGE_KEY, JSON.stringify(teamDoc));
   }, [teamDoc]);
 
-  // Carrega os personagens do Supabase via Backend
+  // Carrega os personagens e Craft Essences do Supabase via Backend
   useEffect(() => {
-    async function loadCharacters() {
+    async function loadCatalogs() {
       try {
         setIsLoadingCharacters(true);
-        const res = await fetch(`${API_BASE_URL}/api/characters`);
-        if (!res.ok) throw new Error('Erro ao buscar characters');
-        const data: CharacterFromDB[] = await res.json();
-        setCharacters(data);
+        const charRes = await fetch(`${API_BASE_URL}/api/characters`);
+        if (charRes.ok) {
+          const charData: CharacterFromDB[] = await charRes.json();
+          setCharacters(charData);
+        }
       } catch (err) {
-        console.error('Erro ao conectar com Railway:', err);
+        console.error('Erro ao buscar characters:', err);
       } finally {
         setIsLoadingCharacters(false);
       }
+
+      try {
+        setIsLoadingCEs(true);
+        const ceRes = await fetch(`${API_BASE_URL}/api/ces`);
+        if (ceRes.ok) {
+          const ceData: CraftEssenceFromDB[] = await ceRes.json();
+          setCraftEssences(ceData);
+        }
+      } catch (err) {
+        console.error('Erro ao buscar craft essences:', err);
+      } finally {
+        setIsLoadingCEs(false);
+      }
     }
-    loadCharacters();
+    loadCatalogs();
   }, []);
 
   // IDs dos personagens já presentes na ficha do usuário (para impedir duplicatas)
@@ -128,11 +164,23 @@ export function App() {
     .map((key) => teamDoc[key].char?.id)
     .filter((id): id is string => Boolean(id));
 
-  // Soma o custo total dos personagens atualmente na ficha
-  const totalCost = usedCharacterIds.reduce((sum, charId) => {
+  // IDs das CEs já fixadas na ficha do usuário (ignorando 'locked')
+  const usedCEIds = ALL_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
+    .filter((val): val is string | number => val !== undefined && val !== 'locked')
+    .map((val) => String(val));
+
+  // Soma o custo total dos personagens + CEs atualmente na ficha
+  const servantsCost = usedCharacterIds.reduce((sum, charId) => {
     const found = characters.find((c) => c.id === charId);
     return sum + (found?.cost ?? 0);
   }, 0);
+
+  const cesCost = usedCEIds.reduce((sum, ceId) => {
+    const found = craftEssences.find((ce) => String(ce.id) === ceId);
+    return sum + (typeof found?.cost === 'number' ? found.cost : 0);
+  }, 0);
+
+  const totalCost = servantsCost + cesCost;
 
   // Abre o modal Add Servant apontando para o slot clicado (ex: sSlot1)
   const handleOpenAddServant = (slotKey: ServantSlotKey) => {
@@ -141,9 +189,18 @@ export function App() {
     setActiveModal('add-servant');
   };
 
-  // Edita a ficha do usuário colocando o personagem escolhido no slot exato
+  // Abre o modal Add CE apontando para o slot de CE clicado (ex: ceSlot1 ou ceSlotG)
+  const handleOpenFixCE = (ceSlotKey: CESlotKey) => {
+    setTargetCESlotKey(ceSlotKey);
+    setActiveModal('fix-ce');
+  };
+
+  // Edita a ficha do usuário colocando o personagem escolhido com a forma padrão (menor valor)
   const handleSelectCharacter = (character: CharacterFromDB) => {
     if (!targetSlotKey || targetSlotKey === 'sSlot3') return;
+
+    const formGroups = getCharacterFormGroups(character);
+    const defaultGroup = formGroups[0];
 
     setTeamDoc((prev) => ({
       ...prev,
@@ -152,24 +209,56 @@ export function App() {
           name: character.name,
           id: character.id,
           class: character.class,
-          form: '1', // Padrão inicial: Ascension 1 (editável no card)
-          traits: character.traits,
+          form: defaultGroup.formValue,
+          traits: defaultGroup.activeTraits,
         },
       },
     }));
   };
 
-  // Altera o campo "form" (Ascension 1, 2, 3 ou Costume) do personagem no slot
-  const handleChangeForm = (slotKey: Exclude<ServantSlotKey, 'sSlot3'>, form: CharacterForm) => {
+  // Seleciona uma CE para o slot de CE alvo
+  const handleSelectCE = (ce: CraftEssenceFromDB) => {
+    if (!targetCESlotKey) return;
+    setTeamDoc((prev) => ({
+      ...prev,
+      [targetCESlotKey]: [ce.id],
+    }));
+  };
+
+  // Trava o slot de CE alvo salvando ['locked'] na ficha do usuário
+  const handleLockCESlot = () => {
+    if (!targetCESlotKey) return;
+    setTeamDoc((prev) => ({
+      ...prev,
+      [targetCESlotKey]: ['locked'],
+    }));
+  };
+
+  // Limpa/destrava um slot de CE específico voltando para []
+  const handleClearCESlot = (ceSlotKey: CESlotKey) => {
+    setTeamDoc((prev) => ({
+      ...prev,
+      [ceSlotKey]: [],
+    }));
+  };
+
+  // Alterna o switch exclusivo de forma e atualiza form + traits automaticamente na ficha
+  const handleSelectFormGroup = (
+    slotKey: Exclude<ServantSlotKey, 'sSlot3'>,
+    group: FormOptionGroup
+  ) => {
     setTeamDoc((prev) => {
       const currentChar = prev[slotKey].char;
       if (!currentChar) return prev;
+      if (currentChar.form === group.formValue) return prev;
+
       return {
         ...prev,
         [slotKey]: {
           char: {
             ...currentChar,
-            form,
+            form: group.formValue,
+            traits: group.activeTraits,
           },
         },
       };
@@ -187,6 +276,103 @@ export function App() {
   // Empty All limpa toda a ficha (mantendo sSlot3 como Support)
   const handleEmptyAll = () => {
     setTeamDoc(createEmptyTeamDocument());
+  };
+
+  // Renderiza o quadradinho de CE (vazio, travado como 'Locked', ou preenchido com a Craft)
+  const renderCESlotBox = (ceSlotKey: CESlotKey) => {
+    const slotValue = teamDoc[ceSlotKey];
+    const entry = slotValue[0];
+
+    if (entry === 'locked') {
+      return (
+        <div className="w-full rounded-xl border-2 border-gray-700 bg-gray-100 p-2 flex flex-col justify-between">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[10px] font-semibold uppercase text-gray-600 truncate">
+              Status
+            </span>
+            <button
+              type="button"
+              onClick={() => handleClearCESlot(ceSlotKey)}
+              title="Destravar slot"
+              className="p-0.5 rounded-full bg-white border border-gray-300 text-gray-500 hover:text-red-600 hover:border-red-500 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleOpenFixCE(ceSlotKey)}
+            title="Clique para alterar ou escolher uma CE"
+            className="mt-1.5 w-full py-2 flex flex-col items-center justify-center gap-1 text-gray-700 hover:text-blue-700 cursor-pointer"
+          >
+            <Lock className="w-5 h-5" />
+            <span className="text-xs font-bold">Locked</span>
+          </button>
+        </div>
+      );
+    }
+
+    if (entry !== undefined) {
+      const ceIdStr = String(entry);
+      const ceInfo = craftEssences.find((ce) => String(ce.id) === ceIdStr);
+      const ceName = ceInfo?.name ?? `CE #${ceIdStr}`;
+
+      return (
+        <div className="w-full rounded-xl border-2 border-blue-700 bg-blue-50/60 p-2 flex flex-col justify-start">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[10px] font-semibold uppercase text-blue-700 truncate">
+              Fixed CE
+            </span>
+            <button
+              type="button"
+              onClick={() => handleClearCESlot(ceSlotKey)}
+              title="Remover CE"
+              className="p-0.5 rounded-full bg-white border border-gray-300 text-gray-500 hover:text-red-600 hover:border-red-500 transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+
+          <span
+            title={ceName}
+            className="block w-full text-[11px] font-bold text-gray-900 leading-snug mt-0.5 truncate"
+          >
+            {ceName}
+          </span>
+
+          <button
+            type="button"
+            onClick={() => handleOpenFixCE(ceSlotKey)}
+            title="Clique para alterar a Craft Essence"
+            className="mt-1.5 w-full cursor-pointer group"
+          >
+            <img
+              src={`https://static.atlasacademy.io/JP/EquipFaces/f_${ceIdStr}0.png`}
+              alt={ceName}
+              className="w-full aspect-[128/60] rounded-lg object-cover border-2 border-blue-300 group-hover:border-blue-600 transition-all bg-white shadow-xs"
+            />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => handleOpenFixCE(ceSlotKey)}
+        className="w-full py-2 px-1.5 rounded-xl border-2 border-gray-800 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
+      >
+        <div className="w-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center py-1.5 px-1">
+          <div className="w-6 h-6 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
+            <Plus className="w-3.5 h-3.5" />
+          </div>
+          <span className="text-[10px] text-gray-500 text-center leading-tight">
+            Add fixed CE
+          </span>
+        </div>
+      </button>
+    );
   };
 
   return (
@@ -322,7 +508,7 @@ export function App() {
                   </button>
                 </div>
 
-                {/* Grid Superior dos 6 Slots */}
+                {/* Linha 1: Grid dos 6 Slots de Servants (altura igualada apenas entre Servants) */}
                 <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-stretch">
                   {SLOT_KEYS.map((slotKey, slotIndex) => {
                     const isSupport = slotKey === 'sSlot3';
@@ -346,6 +532,10 @@ export function App() {
                     }
 
                     const slotData = teamDoc[slotKey].char;
+                    const dbCharacter = slotData
+                      ? characters.find((c) => c.id === slotData.id)
+                      : undefined;
+                    const formGroups = dbCharacter ? getCharacterFormGroups(dbCharacter) : [];
 
                     return (
                       <div key={slotKey} className="flex flex-col gap-2">
@@ -375,48 +565,74 @@ export function App() {
 
                         {/* Quadradinho do Servant (vazio ou preenchido na ficha) */}
                         {slotData ? (
-                          <div className="w-full aspect-[4/5] rounded-xl border-2 border-blue-700 bg-blue-50/60 p-2 flex flex-col justify-between relative">
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveCharacter(slotKey)}
-                              title="Remover personagem"
-                              className="absolute top-1.5 right-1.5 p-0.5 rounded-full bg-white border border-gray-300 text-gray-500 hover:text-red-600 hover:border-red-500 transition-colors cursor-pointer"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                          <div className="w-full flex-1 min-h-[145px] rounded-xl border-2 border-blue-700 bg-blue-50/60 p-2 flex flex-col justify-start">
+                            {/* Linha 1: Classe à esquerda e botão X à direita */}
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[10px] font-semibold uppercase text-blue-700 truncate">
+                                {slotData.class}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCharacter(slotKey)}
+                                title="Remover personagem"
+                                className="p-0.5 rounded-full bg-white border border-gray-300 text-gray-500 hover:text-red-600 hover:border-red-500 transition-colors cursor-pointer shrink-0"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
 
+                            {/* Linha 2: Nome abaixo da reta do botão X, usando 100% da largura */}
+                            <span
+                              title={slotData.name}
+                              className="block w-full text-xs font-bold text-gray-900 leading-snug mt-0.5 truncate"
+                            >
+                              {slotData.name}
+                            </span>
+
+                            {/* Linha 3: Imagem maior preenchendo a largura até perto da borda */}
                             <button
                               type="button"
                               onClick={() => handleOpenAddServant(slotKey)}
-                              className="text-left pr-5 cursor-pointer group"
+                              title="Clique para alterar o Servant"
+                              className="mt-1.5 w-full cursor-pointer group"
                             >
-                              <span className="block text-[10px] font-semibold uppercase text-blue-700">
-                                {slotData.class}
-                              </span>
-                              <span className="block text-xs font-bold text-gray-900 leading-snug mt-0.5 group-hover:text-blue-700 line-clamp-2">
-                                {slotData.name}
-                              </span>
+                              <img
+                                src={getCharacterFaceUrl(slotData.id, slotData.form)}
+                                alt={`${slotData.name} (${slotData.form})`}
+                                className="w-full aspect-square rounded-lg object-cover border-2 border-blue-300 group-hover:border-blue-600 transition-all bg-white shadow-xs"
+                              />
                             </button>
 
-                            {/* Seletor do campo "form" (Ascension 1, 2, 3 ou Costume) */}
-                            <select
-                              value={slotData.form}
-                              onChange={(e) =>
-                                handleChangeForm(slotKey, e.target.value as CharacterForm)
-                              }
-                              aria-label="Selecionar Ascension ou Costume"
-                              className="w-full text-[10px] bg-white border border-gray-400 rounded-md px-1 py-0.5 text-gray-800 focus:outline-none focus:border-blue-600 cursor-pointer"
-                            >
-                              <option value="1">Ascension 1</option>
-                              <option value="2">Ascension 2</option>
-                              <option value="3">Ascension 3</option>
-                              <option value="costume">Costume</option>
-                            </select>
+                            {/* Linha 4: Traço e botões alinhados no topo entre todos os slots */}
+                            {formGroups.length > 0 && (
+                              <div className="mt-2 pt-1.5 border-t border-blue-200 flex flex-col gap-1">
+                                {formGroups.map((group) => {
+                                  const isSelected = slotData.form === group.formValue;
+                                  const isSingleOption = formGroups.length === 1;
+
+                                  return (
+                                    <button
+                                      key={group.formValue}
+                                      type="button"
+                                      disabled={isSingleOption}
+                                      onClick={() => handleSelectFormGroup(slotKey, group)}
+                                      className={`w-full px-2 py-0.5 rounded-full border-2 border-blue-600 text-[9.5px] font-semibold leading-tight text-center transition-colors ${
+                                        isSelected
+                                          ? 'bg-blue-600 text-white'
+                                          : 'bg-white text-blue-700 hover:bg-blue-50'
+                                      } ${isSingleOption ? 'cursor-default' : 'cursor-pointer'}`}
+                                    >
+                                      {group.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <button
                             onClick={() => handleOpenAddServant(slotKey)}
-                            className="w-full aspect-[4/5] rounded-xl border-2 border-gray-800 p-1.5 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
+                            className="w-full flex-1 min-h-[145px] rounded-xl border-2 border-gray-800 p-1.5 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
                           >
                             <div className="w-full h-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center p-1">
                               <div className="w-7 h-7 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
@@ -428,34 +644,31 @@ export function App() {
                             </div>
                           </button>
                         )}
-
-                        {/* Quadradinho da Fixed CE Principal */}
-                        <button
-                          onClick={() => setActiveModal('fix-ce')}
-                          className="w-full py-2 px-1.5 rounded-xl border-2 border-gray-800 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
-                        >
-                          <div className="w-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center py-1.5 px-1">
-                            <div className="w-6 h-6 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
-                              <Plus className="w-3.5 h-3.5" />
-                            </div>
-                            <span className="text-[10px] text-gray-500 text-center leading-tight">
-                              Add fixed CE
-                            </span>
-                          </div>
-                        </button>
                       </div>
                     );
                   })}
                 </div>
 
-                {/* Linha Extra no Grand Duel: Segundo Quadradinho de Fixed CE */}
+                {/* Linha 2: Grid das Fixed CEs Principais (expande apenas para baixo sem empurrar os Servants) */}
+                <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-start mt-2">
+                  {SLOT_KEYS.map((slotKey) => {
+                    if (slotKey === 'sSlot3') {
+                      return <div key={slotKey} className="md:pr-3" />;
+                    }
+
+                    const ceSlotKey = SERVANT_TO_CE_SLOT[slotKey];
+                    return <div key={slotKey}>{renderCESlotBox(ceSlotKey)}</div>;
+                  })}
+                </div>
+
+                {/* Linha 3 (Grand Duel): Segundo Quadradinho de Fixed CE (ceSlotG) */}
                 {activeTab === 'grand-duel' && (
-                  <div className="grid grid-cols-3 md:grid-cols-6 gap-3 mt-2">
+                  <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-start mt-2">
                     {SLOT_KEYS.map((slotKey, slotIndex) => {
                       const isSupport = slotKey === 'sSlot3';
                       const isGrandSlot = grandSlotIndex === slotIndex;
 
-                      if (!isGrandSlot) {
+                      if (!isGrandSlot || isSupport) {
                         return (
                           <div
                             key={slotKey}
@@ -464,22 +677,7 @@ export function App() {
                         );
                       }
 
-                      return (
-                        <button
-                          key={slotKey}
-                          onClick={() => setActiveModal('fix-ce')}
-                          className="w-full py-2 px-1.5 rounded-xl border-2 border-gray-800 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
-                        >
-                          <div className="w-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center py-1.5 px-1">
-                            <div className="w-6 h-6 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
-                              <Plus className="w-3.5 h-3.5" />
-                            </div>
-                            <span className="text-[10px] text-gray-500 text-center leading-tight">
-                              Add fixed CE
-                            </span>
-                          </div>
-                        </button>
-                      );
+                      return <div key={slotKey}>{renderCESlotBox('ceSlotG')}</div>;
                     })}
                   </div>
                 )}
@@ -582,6 +780,15 @@ export function App() {
       <FixCEModal
         isOpen={activeModal === 'fix-ce'}
         onClose={() => setActiveModal(null)}
+        craftEssences={craftEssences}
+        isLoading={isLoadingCEs}
+        usedCEIds={usedCEIds}
+        targetCESlotKey={targetCESlotKey}
+        isSlotLocked={
+          targetCESlotKey ? teamDoc[targetCESlotKey][0] === 'locked' : false
+        }
+        onSelectCE={handleSelectCE}
+        onLockSlot={handleLockCESlot}
       />
       <ServantPoolModal
         isOpen={activeModal === 'servant-pool'}
