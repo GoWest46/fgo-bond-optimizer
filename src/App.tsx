@@ -7,8 +7,9 @@ import {
   ServantPoolModal,
   CEPoolModal,
   ChangeOrderModal,
-} from './components/modals/AppModals';
+} from './components/modals';
 import { getCharacterFormGroups, getCharacterFaceUrl } from './utils/characterForms';
+import { getLinkedServantIds } from './utils/servantLinks';
 import type {
   CharacterFromDB,
   CraftEssenceFromDB,
@@ -22,6 +23,8 @@ import type {
 const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
 
 const TEAM_STORAGE_KEY = 'fgo_user_team_document_v1';
+const ORDER_STORAGE_KEY = 'fgo_user_slot_order_v1';
+const BANNED_SERVANTS_STORAGE_KEY = 'fgo_user_banned_servants_v1';
 
 const GRAND_DUEL_CLASSES = [
   'Saber',
@@ -47,10 +50,18 @@ type ActiveModalType =
   | 'ce-pool'
   | 'change-order';
 
-const SLOT_KEYS: ServantSlotKey[] = [
+const DEFAULT_SLOT_ORDER: ServantSlotKey[] = [
   'sSlot1',
   'sSlot2',
   'sSlot3',
+  'sSlot4',
+  'sSlot5',
+  'sSlot6',
+];
+
+const PLAYER_SERVANT_SLOTS: Exclude<ServantSlotKey, 'sSlot3'>[] = [
+  'sSlot1',
+  'sSlot2',
   'sSlot4',
   'sSlot5',
   'sSlot6',
@@ -118,14 +129,50 @@ export function App() {
     return createEmptyTeamDocument();
   });
 
+  // Ordem visual das 6 colunas
+  const [slotOrder, setSlotOrder] = useState<ServantSlotKey[]>(() => {
+    try {
+      const savedOrder = localStorage.getItem(ORDER_STORAGE_KEY);
+      if (savedOrder) {
+        const parsed = JSON.parse(savedOrder) as ServantSlotKey[];
+        if (Array.isArray(parsed) && parsed.length === 6) return parsed;
+      }
+    } catch {
+      // Fallback para ordem padrão
+    }
+    return DEFAULT_SLOT_ORDER;
+  });
+
+  // Ban-list universal de Servants desmarcados na Servant Pool (lista de IDs)
+  const [bannedCharacterIds, setBannedCharacterIds] = useState<string[]>(() => {
+    try {
+      const savedBanned = localStorage.getItem(BANNED_SERVANTS_STORAGE_KEY);
+      if (savedBanned) {
+        const parsed = JSON.parse(savedBanned);
+        if (Array.isArray(parsed)) return parsed.map(String);
+      }
+    } catch {
+      // Fallback para lista vazia (todos permitidos)
+    }
+    return [];
+  });
+
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [targetSlotKey, setTargetSlotKey] = useState<ServantSlotKey | null>(null);
   const [targetCESlotKey, setTargetCESlotKey] = useState<CESlotKey | null>(null);
 
-  // Persiste o documento do time no navegador sempre que for editado
+  // Persiste ficha, ordem e ban-list no navegador
   useEffect(() => {
     localStorage.setItem(TEAM_STORAGE_KEY, JSON.stringify(teamDoc));
   }, [teamDoc]);
+
+  useEffect(() => {
+    localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(slotOrder));
+  }, [slotOrder]);
+
+  useEffect(() => {
+    localStorage.setItem(BANNED_SERVANTS_STORAGE_KEY, JSON.stringify(bannedCharacterIds));
+  }, [bannedCharacterIds]);
 
   // Carrega os personagens e Craft Essences do Supabase via Backend
   useEffect(() => {
@@ -159,10 +206,15 @@ export function App() {
     loadCatalogs();
   }, []);
 
+  // Personagens permitidos (exclui os IDs na ban-list)
+  const availableCharacters = characters.filter(
+    (char) => !bannedCharacterIds.includes(char.id)
+  );
+
   // IDs dos personagens já presentes na ficha do usuário (para impedir duplicatas)
-  const usedCharacterIds = (['sSlot1', 'sSlot2', 'sSlot4', 'sSlot5', 'sSlot6'] as const)
-    .map((key) => teamDoc[key].char?.id)
-    .filter((id): id is string => Boolean(id));
+  const usedCharacterIds = PLAYER_SERVANT_SLOTS.map((key) => teamDoc[key].char?.id).filter(
+    (id): id is string => Boolean(id)
+  );
 
   // IDs das CEs já fixadas na ficha do usuário (ignorando 'locked')
   const usedCEIds = ALL_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
@@ -182,14 +234,103 @@ export function App() {
 
   const totalCost = servantsCost + cesCost;
 
-  // Abre o modal Add Servant apontando para o slot clicado (ex: sSlot1)
+  // Liga/Desliga um Servant (e eventuais IDs conectados, como François/Francesca) na Servant Pool
+  const handleToggleCharacterBan = (characterId: string) => {
+    const linkedIds = getLinkedServantIds(characterId);
+    const isCurrentlyBanned = bannedCharacterIds.includes(characterId);
+
+    if (isCurrentlyBanned) {
+      // Reabilita o personagem e todos os vinculados
+      setBannedCharacterIds((prev) => prev.filter((id) => !linkedIds.includes(id)));
+    } else {
+      // Adiciona na ban-list e remove imediatamente de qualquer slot do time
+      setBannedCharacterIds((prev) => Array.from(new Set([...prev, ...linkedIds])));
+
+      setTeamDoc((prev) => {
+        let changed = false;
+        const next = { ...prev };
+
+        for (const slotKey of PLAYER_SERVANT_SLOTS) {
+          const slotChar = next[slotKey].char;
+          if (slotChar && linkedIds.includes(slotChar.id)) {
+            next[slotKey] = { char: null };
+            changed = true;
+          }
+        }
+
+        return changed ? next : prev;
+      });
+    }
+  };
+
+  // Troca duas colunas vizinhas no Change Order e atualiza a ficha do usuário imediatamente
+  const handleSwapAdjacentSlots = (indexA: number, indexB: number) => {
+    const keyA = slotOrder[indexA];
+    const keyB = slotOrder[indexB];
+    if (!keyA || !keyB) return;
+
+    setGrandSlotIndex((prevGrand) => {
+      if (prevGrand === indexA) return indexB;
+      if (prevGrand === indexB) return indexA;
+      return prevGrand;
+    });
+
+    if (keyA !== 'sSlot3' && keyB !== 'sSlot3') {
+      const ceA = SERVANT_TO_CE_SLOT[keyA];
+      const ceB = SERVANT_TO_CE_SLOT[keyB];
+
+      setTeamDoc((prev) => ({
+        ...prev,
+        [keyA]: { char: prev[keyB].char },
+        [keyB]: { char: prev[keyA].char },
+        [ceA]: prev[ceB],
+        [ceB]: prev[ceA],
+      }));
+      return;
+    }
+
+    const nextOrder = [...slotOrder];
+    [nextOrder[indexA], nextOrder[indexB]] = [nextOrder[indexB], nextOrder[indexA]];
+
+    const oldPlayerKeysInOrder = slotOrder.filter(
+      (k): k is Exclude<ServantSlotKey, 'sSlot3'> => k !== 'sSlot3'
+    );
+    const snapshot = oldPlayerKeysInOrder.map((k) => ({
+      char: teamDoc[k].char,
+      ce: teamDoc[SERVANT_TO_CE_SLOT[k]],
+    }));
+
+    const canonicalOrder: ServantSlotKey[] = [];
+    let playerIdx = 0;
+
+    for (const k of nextOrder) {
+      if (k === 'sSlot3') {
+        canonicalOrder.push('sSlot3');
+      } else {
+        canonicalOrder.push(PLAYER_SERVANT_SLOTS[playerIdx]);
+        playerIdx += 1;
+      }
+    }
+
+    setSlotOrder(canonicalOrder);
+    setTeamDoc((prev) => {
+      const updated = { ...prev, sSlot3: { char: 'Support' as const } };
+      PLAYER_SERVANT_SLOTS.forEach((targetKey, idx) => {
+        updated[targetKey] = { char: snapshot[idx].char };
+        updated[SERVANT_TO_CE_SLOT[targetKey]] = snapshot[idx].ce;
+      });
+      return updated;
+    });
+  };
+
+  // Abre o modal Add Servant apontando para o slot clicado
   const handleOpenAddServant = (slotKey: ServantSlotKey) => {
     if (slotKey === 'sSlot3') return;
     setTargetSlotKey(slotKey);
     setActiveModal('add-servant');
   };
 
-  // Abre o modal Add CE apontando para o slot de CE clicado (ex: ceSlot1 ou ceSlotG)
+  // Abre o modal Add CE apontando para o slot de CE clicado
   const handleOpenFixCE = (ceSlotKey: CESlotKey) => {
     setTargetCESlotKey(ceSlotKey);
     setActiveModal('fix-ce');
@@ -273,9 +414,10 @@ export function App() {
     }));
   };
 
-  // Empty All limpa toda a ficha (mantendo sSlot3 como Support)
+  // Empty All limpa toda a ficha e restaura a ordem padrão
   const handleEmptyAll = () => {
     setTeamDoc(createEmptyTeamDocument());
+    setSlotOrder(DEFAULT_SLOT_ORDER);
   };
 
   // Renderiza o quadradinho de CE (vazio, travado como 'Locked', ou preenchido com a Craft)
@@ -508,17 +650,20 @@ export function App() {
                   </button>
                 </div>
 
-                {/* Linha 1: Grid dos 6 Slots de Servants (altura igualada apenas entre Servants) */}
+                {/* Linha 1: Grid dos 6 Slots de Servants */}
                 <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-stretch">
-                  {SLOT_KEYS.map((slotKey, slotIndex) => {
+                  {slotOrder.map((slotKey, slotIndex) => {
                     const isSupport = slotKey === 'sSlot3';
+                    const isFrontlineEnd = slotIndex === 2;
                     const isGrandSlot = activeTab === 'grand-duel' && grandSlotIndex === slotIndex;
 
                     if (isSupport) {
                       return (
                         <div
                           key={slotKey}
-                          className="flex flex-col gap-2 md:border-r-2 md:border-gray-400 md:pr-3"
+                          className={`flex flex-col gap-2 ${
+                            isFrontlineEnd ? 'md:border-r-2 md:border-gray-400 md:pr-3' : ''
+                          }`}
                         >
                           {activeTab === 'grand-duel' && <div className="h-4 mb-0.5" />}
 
@@ -538,7 +683,12 @@ export function App() {
                     const formGroups = dbCharacter ? getCharacterFormGroups(dbCharacter) : [];
 
                     return (
-                      <div key={slotKey} className="flex flex-col gap-2">
+                      <div
+                        key={slotKey}
+                        className={`flex flex-col gap-2 ${
+                          isFrontlineEnd ? 'md:border-r-2 md:border-gray-400 md:pr-3' : ''
+                        }`}
+                      >
                         {/* Switch vermelho acima do slot (apenas no modo Grand Duel) */}
                         {activeTab === 'grand-duel' && (
                           <div className="flex justify-center mb-0.5">
@@ -649,35 +799,57 @@ export function App() {
                   })}
                 </div>
 
-                {/* Linha 2: Grid das Fixed CEs Principais (expande apenas para baixo sem empurrar os Servants) */}
+                {/* Linha 2: Grid das Fixed CEs Principais */}
                 <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-start mt-2">
-                  {SLOT_KEYS.map((slotKey) => {
+                  {slotOrder.map((slotKey, slotIndex) => {
+                    const isFrontlineEnd = slotIndex === 2;
+
                     if (slotKey === 'sSlot3') {
-                      return <div key={slotKey} className="md:pr-3" />;
+                      return (
+                        <div
+                          key={slotKey}
+                          className={isFrontlineEnd ? 'md:pr-3' : ''}
+                        />
+                      );
                     }
 
                     const ceSlotKey = SERVANT_TO_CE_SLOT[slotKey];
-                    return <div key={slotKey}>{renderCESlotBox(ceSlotKey)}</div>;
+                    return (
+                      <div
+                        key={slotKey}
+                        className={isFrontlineEnd ? 'md:pr-3' : ''}
+                      >
+                        {renderCESlotBox(ceSlotKey)}
+                      </div>
+                    );
                   })}
                 </div>
 
                 {/* Linha 3 (Grand Duel): Segundo Quadradinho de Fixed CE (ceSlotG) */}
                 {activeTab === 'grand-duel' && (
                   <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-start mt-2">
-                    {SLOT_KEYS.map((slotKey, slotIndex) => {
+                    {slotOrder.map((slotKey, slotIndex) => {
                       const isSupport = slotKey === 'sSlot3';
+                      const isFrontlineEnd = slotIndex === 2;
                       const isGrandSlot = grandSlotIndex === slotIndex;
 
                       if (!isGrandSlot || isSupport) {
                         return (
                           <div
                             key={slotKey}
-                            className={isSupport ? 'md:pr-3' : ''}
+                            className={isFrontlineEnd ? 'md:pr-3' : ''}
                           />
                         );
                       }
 
-                      return <div key={slotKey}>{renderCESlotBox('ceSlotG')}</div>;
+                      return (
+                        <div
+                          key={slotKey}
+                          className={isFrontlineEnd ? 'md:pr-3' : ''}
+                        >
+                          {renderCESlotBox('ceSlotG')}
+                        </div>
+                      );
                     })}
                   </div>
                 )}
@@ -771,7 +943,7 @@ export function App() {
       <AddServantModal
         isOpen={activeModal === 'add-servant'}
         onClose={() => setActiveModal(null)}
-        characters={characters}
+        characters={availableCharacters}
         isLoading={isLoadingCharacters}
         usedCharacterIds={usedCharacterIds}
         targetSlotKey={targetSlotKey}
@@ -793,6 +965,10 @@ export function App() {
       <ServantPoolModal
         isOpen={activeModal === 'servant-pool'}
         onClose={() => setActiveModal(null)}
+        characters={characters}
+        isLoading={isLoadingCharacters}
+        bannedCharacterIds={bannedCharacterIds}
+        onToggleCharacterBan={handleToggleCharacterBan}
       />
       <CEPoolModal
         isOpen={activeModal === 'ce-pool'}
@@ -801,6 +977,11 @@ export function App() {
       <ChangeOrderModal
         isOpen={activeModal === 'change-order'}
         onClose={() => setActiveModal(null)}
+        teamDoc={teamDoc}
+        slotOrder={slotOrder}
+        characters={characters}
+        craftEssences={craftEssences}
+        onSwapAdjacentSlots={handleSwapAdjacentSlots}
       />
     </div>
   );
