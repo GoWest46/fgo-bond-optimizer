@@ -57,4 +57,6 @@ export interface UserTeamDocument {
   ceSlot4: CESlotValue;
   ceSlot5: CESlotValue;
   ceSlotG: CESlotValue;
+
+  currentCost: number;
 }

@@ -24,29 +24,26 @@ import {
   type ServantComboResult,
 } from './utils/servantComboOptimizer';
 import { ServantComboModal } from './components/modals/ServantComboModal';
+import {
+  GRAND_DUEL_CLASSES,
+  getAllowedClassesForGrandDuel,
+  isClassAllowedInGrandDuel,
+  type GrandDuelClass,
+} from './utils/grandDuelClasses';
 
 // Domínio público do backend no Railway (sem barra no final)
 const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
 
-const TEAM_STORAGE_KEY = 'fgo_user_team_document_v1';
-const ORDER_STORAGE_KEY = 'fgo_user_slot_order_v1';
+const EVENT_TEAM_STORAGE_KEY = 'fgo_user_team_document_v1';
+const EVENT_ORDER_STORAGE_KEY = 'fgo_user_slot_order_v1';
+const GRAND_TEAM_STORAGE_KEY = 'fgo_user_grand_team_document_v1';
+const GRAND_ORDER_STORAGE_KEY = 'fgo_user_grand_slot_order_v1';
+const GRAND_SLOT_INDEX_STORAGE_KEY = 'fgo_user_grand_slot_index_v1';
+const GRAND_CLASS_STORAGE_KEY = 'fgo_user_grand_class_v1';
+
 const BANNED_SERVANTS_STORAGE_KEY = 'fgo_user_banned_servants_v1';
 const BANNED_CES_STORAGE_KEY = 'fgo_user_banned_ces_v1';
-
-const GRAND_DUEL_CLASSES = [
-  'Saber',
-  'Archer',
-  'Lancer',
-  'Rider',
-  'Caster',
-  'Assassin',
-  'Berserker',
-  'Extra I',
-  'Extra II',
-  'Extra I & II',
-] as const;
-
-type GrandDuelClass = (typeof GRAND_DUEL_CLASSES)[number];
+const MAX_COST_STORAGE_KEY = 'fgo_user_max_cost_v1';
 
 type ActiveModalType =
   | null
@@ -91,6 +88,15 @@ const ALL_CE_SLOT_KEYS: CESlotKey[] = [
   'ceSlotG',
 ];
 
+// Slots de CE que realmente consomem Cost (ceSlotG tem custo 0)
+const BILLABLE_CE_SLOT_KEYS: CESlotKey[] = [
+  'ceSlot1',
+  'ceSlot2',
+  'ceSlot3',
+  'ceSlot4',
+  'ceSlot5',
+];
+
 function createEmptyTeamDocument(): UserTeamDocument {
   return {
     sSlot1: { char: null },
@@ -105,6 +111,7 @@ function createEmptyTeamDocument(): UserTeamDocument {
     ceSlot4: [],
     ceSlot5: [],
     ceSlotG: [],
+    currentCost: 0,
   };
 }
 
@@ -112,8 +119,28 @@ export function App() {
   const [activeTab, setActiveTab] = useState<'event' | 'grand-duel'>('event');
   const [isEventBonusActive, setIsEventBonusActive] = useState<boolean>(false);
   const [eventServer, setEventServer] = useState<'JP' | 'NA'>('JP');
-  const [selectedClass, setSelectedClass] = useState<GrandDuelClass>('Saber');
-  const [grandSlotIndex, setGrandSlotIndex] = useState<number>(0);
+
+  const [selectedClass, setSelectedClass] = useState<GrandDuelClass>(() => {
+    try {
+      const saved = localStorage.getItem(GRAND_CLASS_STORAGE_KEY) as GrandDuelClass | null;
+      if (saved && (GRAND_DUEL_CLASSES as readonly string[]).includes(saved)) {
+        return saved;
+      }
+    } catch {
+      // Fallback para Saber
+    }
+    return 'Saber';
+  });
+
+  const [grandSlotIndex, setGrandSlotIndex] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(GRAND_SLOT_INDEX_STORAGE_KEY));
+      if (!Number.isNaN(saved) && saved >= 0 && saved < 6) return saved;
+    } catch {
+      // Fallback para slot 1 (índice 0)
+    }
+    return 0;
+  });
 
   // Listas vindas do Supabase via Railway
   const [characters, setCharacters] = useState<CharacterFromDB[]>([]);
@@ -121,13 +148,13 @@ export function App() {
   const [craftEssences, setCraftEssences] = useState<CraftEssenceFromDB[]>([]);
   const [isLoadingCEs, setIsLoadingCEs] = useState<boolean>(true);
 
-  // Documento/Ficha individual do usuário salvo no navegador (localStorage)
-  const [teamDoc, setTeamDoc] = useState<UserTeamDocument>(() => {
+  // Ficha do modo EVENT
+  const [eventTeamDoc, setEventTeamDoc] = useState<UserTeamDocument>(() => {
     try {
-      const saved = localStorage.getItem(TEAM_STORAGE_KEY);
+      const saved = localStorage.getItem(EVENT_TEAM_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved) as UserTeamDocument;
-        parsed.sSlot3 = { char: 'Support' }; // Garante Support fixo no sSlot3
+        parsed.sSlot3 = { char: 'Support' };
         return parsed;
       }
     } catch {
@@ -136,10 +163,9 @@ export function App() {
     return createEmptyTeamDocument();
   });
 
-  // Ordem visual das 6 colunas
-  const [slotOrder, setSlotOrder] = useState<ServantSlotKey[]>(() => {
+  const [eventSlotOrder, setEventSlotOrder] = useState<ServantSlotKey[]>(() => {
     try {
-      const savedOrder = localStorage.getItem(ORDER_STORAGE_KEY);
+      const savedOrder = localStorage.getItem(EVENT_ORDER_STORAGE_KEY);
       if (savedOrder) {
         const parsed = JSON.parse(savedOrder) as ServantSlotKey[];
         if (Array.isArray(parsed) && parsed.length === 6) return parsed;
@@ -149,6 +175,62 @@ export function App() {
     }
     return DEFAULT_SLOT_ORDER;
   });
+
+  // Ficha do modo GRAND DUEL
+  const [grandTeamDoc, setGrandTeamDoc] = useState<UserTeamDocument>(() => {
+    try {
+      const saved = localStorage.getItem(GRAND_TEAM_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as UserTeamDocument;
+        parsed.sSlot3 = { char: 'Support' };
+        return parsed;
+      }
+    } catch {
+      // Se falhar a leitura, cria ficha limpa
+    }
+    return createEmptyTeamDocument();
+  });
+
+  const [grandSlotOrder, setGrandSlotOrder] = useState<ServantSlotKey[]>(() => {
+    try {
+      const savedOrder = localStorage.getItem(GRAND_ORDER_STORAGE_KEY);
+      if (savedOrder) {
+        const parsed = JSON.parse(savedOrder) as ServantSlotKey[];
+        if (Array.isArray(parsed) && parsed.length === 6) return parsed;
+      }
+    } catch {
+      // Fallback para ordem padrão
+    }
+    return DEFAULT_SLOT_ORDER;
+  });
+
+  // Ponteiros dinâmicos para a aba ativa
+  const teamDoc = activeTab === 'event' ? eventTeamDoc : grandTeamDoc;
+  const setTeamDoc = activeTab === 'event' ? setEventTeamDoc : setGrandTeamDoc;
+  const slotOrder = activeTab === 'event' ? eventSlotOrder : grandSlotOrder;
+  const setSlotOrder = activeTab === 'event' ? setEventSlotOrder : setGrandSlotOrder;
+
+  const [maxCost, setMaxCost] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(MAX_COST_STORAGE_KEY);
+      if (saved) {
+        const parsed = Math.round(Number(saved));
+        if (!Number.isNaN(parsed) && parsed >= 56 && parsed <= 118) return parsed;
+      }
+    } catch {
+      // Fallback para o padrão
+    }
+    return 118;
+  });
+
+  useEffect(() => {
+    localStorage.setItem(MAX_COST_STORAGE_KEY, String(maxCost));
+  }, [maxCost]);
+
+  const handleChangeMaxCost = (value: number) => {
+    const clamped = Math.min(118, Math.max(56, Math.round(value)));
+    setMaxCost(clamped);
+  };
 
   // Ban-list universal de Servants desmarcados na Servant Pool (lista de IDs)
   const [bannedCharacterIds, setBannedCharacterIds] = useState<string[]>(() => {
@@ -185,14 +267,30 @@ export function App() {
   const [servantCombos, setServantCombos] = useState<ServantComboResult[] | null>(null);
   const [selectedCombo, setSelectedCombo] = useState<ServantComboResult | null>(null);
 
-  // Persiste ficha, ordem e ban-list no navegador
+  // Persiste as duas fichas, ordens, estado Grand e ban-lists no navegador
   useEffect(() => {
-    localStorage.setItem(TEAM_STORAGE_KEY, JSON.stringify(teamDoc));
-  }, [teamDoc]);
+    localStorage.setItem(EVENT_TEAM_STORAGE_KEY, JSON.stringify(eventTeamDoc));
+  }, [eventTeamDoc]);
 
   useEffect(() => {
-    localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(slotOrder));
-  }, [slotOrder]);
+    localStorage.setItem(EVENT_ORDER_STORAGE_KEY, JSON.stringify(eventSlotOrder));
+  }, [eventSlotOrder]);
+
+  useEffect(() => {
+    localStorage.setItem(GRAND_TEAM_STORAGE_KEY, JSON.stringify(grandTeamDoc));
+  }, [grandTeamDoc]);
+
+  useEffect(() => {
+    localStorage.setItem(GRAND_ORDER_STORAGE_KEY, JSON.stringify(grandSlotOrder));
+  }, [grandSlotOrder]);
+
+  useEffect(() => {
+    localStorage.setItem(GRAND_SLOT_INDEX_STORAGE_KEY, String(grandSlotIndex));
+  }, [grandSlotIndex]);
+
+  useEffect(() => {
+    localStorage.setItem(GRAND_CLASS_STORAGE_KEY, selectedClass);
+  }, [selectedClass]);
 
   useEffect(() => {
     localStorage.setItem(BANNED_SERVANTS_STORAGE_KEY, JSON.stringify(bannedCharacterIds));
@@ -239,34 +337,65 @@ export function App() {
     (char) => !bannedCharacterIds.includes(char.id)
   );
 
+  // Reseta o resultado do Calculate ao trocar de aba ou alterar o time/pools
   useEffect(() => {
     setRecommendations(null);
     setServantCombos(null);
     setSelectedCombo(null);
-  }, [teamDoc, slotOrder, bannedCharacterIds, bannedCEIds]);
+  }, [activeTab, teamDoc, slotOrder, bannedCharacterIds, bannedCEIds]);
 
-  // IDs dos personagens já presentes na ficha do usuário (para impedir duplicatas)
+  // IDs dos personagens já presentes na ficha ativa (para impedir duplicatas)
   const usedCharacterIds = PLAYER_SERVANT_SLOTS.map((key) => teamDoc[key].char?.id).filter(
     (id): id is string => Boolean(id)
   );
 
-  // IDs das CEs já fixadas na ficha do usuário (ignorando 'locked')
+  // IDs das CEs já fixadas na ficha ativa (ignorando 'locked', incluindo ceSlotG para não duplicar)
   const usedCEIds = ALL_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
     .filter((val): val is string | number => val !== undefined && val !== 'locked')
     .map((val) => String(val));
 
-  // Soma o custo total dos personagens + CEs atualmente na ficha
+  // IDs das CEs que realmente somam custo (ignora ceSlotG, cujo custo é 0)
+  const billableCEIds = BILLABLE_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
+    .filter((val): val is string | number => val !== undefined && val !== 'locked')
+    .map((val) => String(val));
+
+  // Soma o custo total dos personagens + CEs faturáveis atualmente na ficha
   const servantsCost = usedCharacterIds.reduce((sum, charId) => {
     const found = characters.find((c) => c.id === charId);
     return sum + (found?.cost ?? 0);
   }, 0);
 
-  const cesCost = usedCEIds.reduce((sum, ceId) => {
+  const cesCost = billableCEIds.reduce((sum, ceId) => {
     const found = craftEssences.find((ce) => String(ce.id) === ceId);
     return sum + (typeof found?.cost === 'number' ? found.cost : 0);
   }, 0);
 
-  const totalCost = servantsCost + cesCost;
+  const currentCost = servantsCost + cesCost;
+
+  useEffect(() => {
+    setTeamDoc((prev) =>
+      prev.currentCost === currentCost ? prev : { ...prev, currentCost }
+    );
+  }, [currentCost, setTeamDoc]);
+
+  // Troca a classe no Grand Duel e remove automaticamente Servants incompatíveis da ficha Grand
+  const handleSelectGrandDuelClass = (newClass: GrandDuelClass) => {
+    setSelectedClass(newClass);
+    setGrandTeamDoc((prev) => {
+      let changed = false;
+      const next = { ...prev };
+
+      for (const slotKey of PLAYER_SERVANT_SLOTS) {
+        const slotChar = next[slotKey].char;
+        if (slotChar && !isClassAllowedInGrandDuel(slotChar.class, newClass)) {
+          next[slotKey] = { char: null };
+          changed = true;
+        }
+      }
+
+      return changed ? next : prev;
+    });
+  };
 
   // Liga/Desliga um Servant (e eventuais IDs conectados, como François/Francesca) na Servant Pool
   const handleToggleCharacterBan = (characterId: string) => {
@@ -274,13 +403,11 @@ export function App() {
     const isCurrentlyBanned = bannedCharacterIds.includes(characterId);
 
     if (isCurrentlyBanned) {
-      // Reabilita o personagem e todos os vinculados
       setBannedCharacterIds((prev) => prev.filter((id) => !linkedIds.includes(id)));
     } else {
-      // Adiciona na ban-list e remove imediatamente de qualquer slot do time
       setBannedCharacterIds((prev) => Array.from(new Set([...prev, ...linkedIds])));
 
-      setTeamDoc((prev) => {
+      const removeFromDoc = (prev: UserTeamDocument) => {
         let changed = false;
         const next = { ...prev };
 
@@ -293,7 +420,10 @@ export function App() {
         }
 
         return changed ? next : prev;
-      });
+      };
+
+      setEventTeamDoc(removeFromDoc);
+      setGrandTeamDoc(removeFromDoc);
     }
   };
 
@@ -305,7 +435,7 @@ export function App() {
     } else {
       setBannedCEIds((prev) => Array.from(new Set([...prev, ceId])));
 
-      setTeamDoc((prev) => {
+      const removeFromDoc = (prev: UserTeamDocument) => {
         let changed = false;
         const next = { ...prev };
 
@@ -318,21 +448,26 @@ export function App() {
         }
 
         return changed ? next : prev;
-      });
+      };
+
+      setEventTeamDoc(removeFromDoc);
+      setGrandTeamDoc(removeFromDoc);
     }
   };
 
-  // Troca duas colunas vizinhas no Change Order e atualiza a ficha do usuário imediatamente
+  // Troca duas colunas vizinhas no Change Order e atualiza a ficha ativa imediatamente
   const handleSwapAdjacentSlots = (indexA: number, indexB: number) => {
     const keyA = slotOrder[indexA];
     const keyB = slotOrder[indexB];
     if (!keyA || !keyB) return;
 
-    setGrandSlotIndex((prevGrand) => {
-      if (prevGrand === indexA) return indexB;
-      if (prevGrand === indexB) return indexA;
-      return prevGrand;
-    });
+    if (activeTab === 'grand-duel') {
+      setGrandSlotIndex((prevGrand) => {
+        if (prevGrand === indexA) return indexB;
+        if (prevGrand === indexB) return indexA;
+        return prevGrand;
+      });
+    }
 
     if (keyA !== 'sSlot3' && keyB !== 'sSlot3') {
       const ceA = SERVANT_TO_CE_SLOT[keyA];
@@ -395,7 +530,7 @@ export function App() {
     setActiveModal('fix-ce');
   };
 
-  // Edita a ficha do usuário colocando o personagem escolhido com a forma padrão (menor valor)
+  // Edita a ficha ativa colocando o personagem escolhido com a forma padrão (menor valor)
   const handleSelectCharacter = (character: CharacterFromDB) => {
     if (!targetSlotKey || targetSlotKey === 'sSlot3') return;
 
@@ -425,7 +560,7 @@ export function App() {
     }));
   };
 
-  // Trava o slot de CE alvo salvando ['locked'] na ficha do usuário
+  // Trava o slot de CE alvo salvando ['locked'] na ficha ativa
   const handleLockCESlot = () => {
     if (!targetCESlotKey) return;
     setTeamDoc((prev) => ({
@@ -442,7 +577,7 @@ export function App() {
     }));
   };
 
-  // Alterna o switch exclusivo de forma e atualiza form + traits automaticamente na ficha
+  // Alterna o switch exclusivo de forma e atualiza form + traits automaticamente na ficha ativa
   const handleSelectFormGroup = (
     slotKey: Exclude<ServantSlotKey, 'sSlot3'>,
     group: FormOptionGroup
@@ -473,7 +608,7 @@ export function App() {
     }));
   };
 
-  // Empty All limpa toda a ficha e restaura a ordem padrão
+  // Empty All limpa apenas a ficha ativa e restaura a ordem padrão dela
   const handleEmptyAll = () => {
     setTeamDoc(createEmptyTeamDocument());
     setSlotOrder(DEFAULT_SLOT_ORDER);
@@ -498,17 +633,29 @@ export function App() {
     setServantCombos(combos);
   };
 
+  // Calcula o custo restante disponível para os modais
+  const remainingCostForServant = (() => {
+    if (!targetSlotKey || targetSlotKey === 'sSlot3') return maxCost - currentCost;
+    const existing = teamDoc[targetSlotKey].char;
+    const existingCost = existing
+      ? characters.find((c) => c.id === existing.id)?.cost ?? 0
+      : 0;
+    return maxCost - (currentCost - existingCost);
+  })();
+
   // Renderiza o quadradinho de CE (vazio, travado como 'Locked', ou preenchido com a Craft)
   const renderCESlotBox = (ceSlotKey: CESlotKey) => {
     const slotValue = teamDoc[ceSlotKey];
     const entry = slotValue[0];
+    const isGrandCE = ceSlotKey === 'ceSlotG';
+    const isGrandMode = activeTab === 'grand-duel';
 
     if (entry === 'locked') {
       return (
         <div className="w-full rounded-xl border-2 border-gray-700 bg-gray-100 p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[10px] font-semibold uppercase text-gray-600 truncate">
-              Status
+              {isGrandCE ? 'Grand CE' : 'Status'}
             </span>
             <button
               type="button"
@@ -524,7 +671,9 @@ export function App() {
             type="button"
             onClick={() => handleOpenFixCE(ceSlotKey)}
             title="Clique para alterar ou escolher uma CE"
-            className="mt-1.5 w-full py-2 flex flex-col items-center justify-center gap-1 text-gray-700 hover:text-blue-700 cursor-pointer"
+            className={`mt-1.5 w-full py-2 flex flex-col items-center justify-center gap-1 text-gray-700 cursor-pointer ${
+              isGrandMode ? 'hover:text-red-700' : 'hover:text-blue-700'
+            }`}
           >
             <Lock className="w-5 h-5" />
             <span className="text-xs font-bold">Locked</span>
@@ -539,10 +688,20 @@ export function App() {
       const ceName = ceInfo?.name ?? `CE #${ceIdStr}`;
 
       return (
-        <div className="w-full rounded-xl border-2 border-blue-700 bg-blue-50/60 p-2 flex flex-col justify-start">
+        <div
+          className={`w-full rounded-xl border-2 p-2 flex flex-col justify-start ${
+            isGrandMode
+              ? 'border-red-700 bg-red-50/60'
+              : 'border-blue-700 bg-blue-50/60'
+          }`}
+        >
           <div className="flex items-center justify-between gap-1">
-            <span className="text-[10px] font-semibold uppercase text-blue-700 truncate">
-              Fixed CE
+            <span
+              className={`text-[10px] font-semibold uppercase truncate ${
+                isGrandMode ? 'text-red-700' : 'text-blue-700'
+              }`}
+            >
+              {isGrandCE ? 'Grand CE (0)' : 'Fixed CE'}
             </span>
             <button
               type="button"
@@ -570,7 +729,11 @@ export function App() {
             <img
               src={`https://static.atlasacademy.io/JP/EquipFaces/f_${ceIdStr}0.png`}
               alt={ceName}
-              className="w-full aspect-[128/60] rounded-lg object-cover border-2 border-blue-300 group-hover:border-blue-600 transition-all bg-white shadow-xs"
+              className={`w-full aspect-[128/60] rounded-lg object-cover border-2 transition-all bg-white shadow-xs ${
+                isGrandMode
+                  ? 'border-red-300 group-hover:border-red-600'
+                  : 'border-blue-300 group-hover:border-blue-600'
+              }`}
             />
           </button>
         </div>
@@ -581,14 +744,36 @@ export function App() {
       <button
         type="button"
         onClick={() => handleOpenFixCE(ceSlotKey)}
-        className="w-full py-2 px-1.5 rounded-xl border-2 border-gray-800 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
+        className={`w-full py-2 px-1.5 rounded-xl border-2 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group ${
+          isGrandCE ? 'border-red-600' : 'border-gray-800'
+        }`}
       >
-        <div className="w-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center py-1.5 px-1">
-          <div className="w-6 h-6 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
+        <div
+          className={`w-full rounded-lg border-2 border-dashed flex flex-col items-center justify-center py-1.5 px-1 ${
+            isGrandCE
+              ? 'border-red-300 group-hover:border-red-600'
+              : isGrandMode
+              ? 'border-gray-400 group-hover:border-red-500'
+              : 'border-gray-400 group-hover:border-blue-500'
+          }`}
+        >
+          <div
+            className={`w-6 h-6 rounded-full border-2 flex items-center justify-center mb-1 ${
+              isGrandCE
+                ? 'border-red-400 text-red-500 group-hover:border-red-600 group-hover:text-red-600'
+                : isGrandMode
+                ? 'border-gray-500 text-gray-500 group-hover:border-red-600 group-hover:text-red-600'
+                : 'border-gray-500 text-gray-500 group-hover:border-blue-600 group-hover:text-blue-600'
+            }`}
+          >
             <Plus className="w-3.5 h-3.5" />
           </div>
-          <span className="text-[10px] text-gray-500 text-center leading-tight">
-            Add fixed CE
+          <span
+            className={`text-[10px] text-center leading-tight ${
+              isGrandCE ? 'text-red-600 font-medium' : 'text-gray-500'
+            }`}
+          >
+            {isGrandCE ? 'Grand CE (0)' : 'Add fixed CE'}
           </span>
         </div>
       </button>
@@ -642,15 +827,15 @@ export function App() {
                 
                 {/* Lado Esquerdo: muda conforme a aba ativa */}
                 {activeTab === 'event' ? (
-               <div />
-             ) : (
+                  <div />
+                ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                     {GRAND_DUEL_CLASSES.map((cls) => {
                       const isSelected = selectedClass === cls;
                       return (
                         <button
                           key={cls}
-                          onClick={() => setSelectedClass(cls)}
+                          onClick={() => handleSelectGrandDuelClass(cls)}
                           className={`px-3 py-1 rounded-full border text-xs font-medium transition-colors cursor-pointer text-center whitespace-nowrap ${
                             isSelected
                               ? 'bg-red-600 border-red-600 text-white shadow-xs'
@@ -700,17 +885,19 @@ export function App() {
                   {slotOrder.map((slotKey, slotIndex) => {
                     const isSupport = slotKey === 'sSlot3';
                     const isFrontlineEnd = slotIndex === 2;
-                    const isGrandSlot = activeTab === 'grand-duel' && grandSlotIndex === slotIndex;
+                    const isGrandMode = activeTab === 'grand-duel';
+                    const isGrandSlot = isGrandMode && grandSlotIndex === slotIndex;
 
                     if (isSupport) {
                       return (
                         <div
                           key={slotKey}
-                          className={`flex flex-col gap-2 ${
+                          className={`flex flex-col gap-1.5 ${
                             isFrontlineEnd ? 'md:border-r-2 md:border-gray-400 md:pr-3' : ''
                           }`}
                         >
-                          {activeTab === 'grand-duel' && <div className="h-4 mb-0.5" />}
+                          {/* Espaçador para alinhar o Support Slot com a faixa GRAND */}
+                          {isGrandMode && <div className="h-5" />}
 
                           <div className="w-full flex-1 rounded-xl border-2 border-gray-800 bg-slate-50 flex flex-col items-center justify-center p-2 text-center">
                             <span className="text-xs font-medium text-gray-500">
@@ -730,40 +917,37 @@ export function App() {
                     return (
                       <div
                         key={slotKey}
-                        className={`flex flex-col gap-2 ${
+                        className={`flex flex-col gap-1.5 ${
                           isFrontlineEnd ? 'md:border-r-2 md:border-gray-400 md:pr-3' : ''
                         }`}
                       >
-                        {/* Switch vermelho acima do slot (apenas no modo Grand Duel) */}
-                        {activeTab === 'grand-duel' && (
-                          <div className="flex justify-center mb-0.5">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={isGrandSlot}
-                              aria-label={`Marcar ${slotKey} como Grand Servant`}
-                              onClick={() => setGrandSlotIndex(slotIndex)}
-                              className={`w-9 h-4 rounded-full border border-red-600 p-0.5 flex items-center transition-colors cursor-pointer ${
-                                isGrandSlot ? 'bg-red-600' : 'bg-white'
-                              }`}
-                            >
-                              <span
-                                className={`w-3.5 h-2.5 rounded-full transition-transform ${
-                                  isGrandSlot
-                                    ? 'translate-x-4 bg-white'
-                                    : 'translate-x-0 bg-white border border-red-500'
-                                }`}
-                              />
-                            </button>
+                        {/* Alerta GRAND fora da borda do slot (mantém alinhamento nos 6 slots) */}
+                        {isGrandMode && (
+                          <div className="h-5 flex items-center justify-center">
+                            {isGrandSlot && (
+                              <span className="inline-block w-full text-center text-[10px] font-extrabold uppercase tracking-wider bg-red-600 text-white rounded-full py-0.5 leading-tight shadow-xs">
+                                Grand
+                              </span>
+                            )}
                           </div>
                         )}
 
-                        {/* Quadradinho do Servant (vazio ou preenchido na ficha) */}
+                        {/* Quadradinho do Servant (vazio ou preenchido) */}
                         {slotData ? (
-                          <div className="w-full flex-1 min-h-[145px] rounded-xl border-2 border-blue-700 bg-blue-50/60 p-2 flex flex-col justify-start">
+                          <div
+                            className={`w-full flex-1 min-h-[145px] rounded-xl border-2 p-2 flex flex-col justify-start ${
+                              isGrandMode
+                                ? 'border-red-700 bg-red-50/60'
+                                : 'border-blue-700 bg-blue-50/60'
+                            }`}
+                          >
                             {/* Linha 1: Classe à esquerda e botão X à direita */}
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[10px] font-semibold uppercase text-blue-700 truncate">
+                              <span
+                                className={`text-[10px] font-semibold uppercase truncate ${
+                                  isGrandMode ? 'text-red-700' : 'text-blue-700'
+                                }`}
+                              >
                                 {slotData.class}
                               </span>
                               <button
@@ -776,7 +960,7 @@ export function App() {
                               </button>
                             </div>
 
-                            {/* Linha 2: Nome abaixo da reta do botão X, usando 100% da largura */}
+                            {/* Linha 2: Nome abaixo da reta do botão X */}
                             <span
                               title={slotData.name}
                               className="block w-full text-xs font-bold text-gray-900 leading-snug mt-0.5 truncate"
@@ -784,7 +968,7 @@ export function App() {
                               {slotData.name}
                             </span>
 
-                            {/* Linha 3: Imagem maior preenchendo a largura até perto da borda */}
+                            {/* Linha 3: Imagem maior preenchendo a largura */}
                             <button
                               type="button"
                               onClick={() => handleOpenAddServant(slotKey)}
@@ -794,13 +978,21 @@ export function App() {
                               <img
                                 src={getCharacterFaceUrl(slotData.id, slotData.form)}
                                 alt={`${slotData.name} (${slotData.form})`}
-                                className="w-full aspect-square rounded-lg object-cover border-2 border-blue-300 group-hover:border-blue-600 transition-all bg-white shadow-xs"
+                                className={`w-full aspect-square rounded-lg object-cover border-2 transition-all bg-white shadow-xs ${
+                                  isGrandMode
+                                    ? 'border-red-300 group-hover:border-red-600'
+                                    : 'border-blue-300 group-hover:border-blue-600'
+                                }`}
                               />
                             </button>
 
-                            {/* Linha 4: Traço e botões alinhados no topo entre todos os slots */}
+                            {/* Linha 4: Traço e botões de forma */}
                             {formGroups.length > 0 && (
-                              <div className="mt-2 pt-1.5 border-t border-blue-200 flex flex-col gap-1">
+                              <div
+                                className={`mt-2 pt-1.5 border-t flex flex-col gap-1 ${
+                                  isGrandMode ? 'border-red-200' : 'border-blue-200'
+                                }`}
+                              >
                                 {formGroups.map((group) => {
                                   const isSelected = slotData.form === group.formValue;
                                   const isSingleOption = formGroups.length === 1;
@@ -811,10 +1003,14 @@ export function App() {
                                       type="button"
                                       disabled={isSingleOption}
                                       onClick={() => handleSelectFormGroup(slotKey, group)}
-                                      className={`w-full px-2 py-0.5 rounded-full border-2 border-blue-600 text-[9.5px] font-semibold leading-tight text-center transition-colors ${
-                                        isSelected
-                                          ? 'bg-blue-600 text-white'
-                                          : 'bg-white text-blue-700 hover:bg-blue-50'
+                                      className={`w-full px-2 py-0.5 rounded-full border-2 text-[9.5px] font-semibold leading-tight text-center transition-colors ${
+                                        isGrandMode
+                                          ? isSelected
+                                            ? 'bg-red-600 border-red-600 text-white'
+                                            : 'bg-white border-red-600 text-red-700 hover:bg-red-50'
+                                          : isSelected
+                                          ? 'bg-blue-600 border-blue-600 text-white'
+                                          : 'bg-white border-blue-600 text-blue-700 hover:bg-blue-50'
                                       } ${isSingleOption ? 'cursor-default' : 'cursor-pointer'}`}
                                     >
                                       {group.label}
@@ -829,8 +1025,20 @@ export function App() {
                             onClick={() => handleOpenAddServant(slotKey)}
                             className="w-full flex-1 min-h-[145px] rounded-xl border-2 border-gray-800 p-1.5 flex flex-col items-center justify-center hover:bg-gray-50 transition-colors cursor-pointer group"
                           >
-                            <div className="w-full h-full rounded-lg border-2 border-dashed border-gray-400 group-hover:border-blue-500 flex flex-col items-center justify-center p-1">
-                              <div className="w-7 h-7 rounded-full border-2 border-gray-500 group-hover:border-blue-600 flex items-center justify-center text-gray-500 group-hover:text-blue-600 mb-1">
+                            <div
+                              className={`w-full h-full rounded-lg border-2 border-dashed border-gray-400 flex flex-col items-center justify-center p-1 ${
+                                isGrandMode
+                                  ? 'group-hover:border-red-500'
+                                  : 'group-hover:border-blue-500'
+                              }`}
+                            >
+                              <div
+                                className={`w-7 h-7 rounded-full border-2 border-gray-500 text-gray-500 flex items-center justify-center mb-1 ${
+                                  isGrandMode
+                                    ? 'group-hover:border-red-600 group-hover:text-red-600'
+                                    : 'group-hover:border-blue-600 group-hover:text-blue-600'
+                                }`}
+                              >
                                 <Plus className="w-4 h-4" />
                               </div>
                               <span className="text-[11px] text-gray-500 text-center leading-tight">
@@ -870,7 +1078,7 @@ export function App() {
                   })}
                 </div>
 
-                {/* Linha 3 (Grand Duel): Segundo Quadradinho de Fixed CE (ceSlotG) */}
+                {/* Linha 3 (Grand Duel): Segundo Quadradinho de Fixed CE (ceSlotG) seguindo o Grand */}
                 {activeTab === 'grand-duel' && (
                   <div className="grid grid-cols-3 md:grid-cols-6 gap-3 items-start mt-2">
                     {slotOrder.map((slotKey, slotIndex) => {
@@ -899,10 +1107,10 @@ export function App() {
                   </div>
                 )}
 
-                {/* Rodapé do Quadro do Time: Total Cost */}
+                {/* Rodapé do Quadro do Time: Cost */}
                 <div className="mt-4 text-right">
                   <span className="text-sm font-semibold text-gray-800">
-                    Total Cost: {totalCost}/118
+                    Cost: {currentCost} / {maxCost}
                   </span>
                 </div>
               </div>
@@ -960,7 +1168,11 @@ export function App() {
               {recommendations === null ? (
                 <button
                   onClick={handleCalculate}
-                  className="w-full md:w-72 py-3 px-6 bg-blue-700 hover:bg-blue-800 text-white font-semibold text-lg rounded-xl shadow-sm transition-colors cursor-pointer"
+                  className={`w-full md:w-72 py-3 px-6 text-white font-semibold text-lg rounded-xl shadow-sm transition-colors cursor-pointer ${
+                    activeTab === 'grand-duel'
+                      ? 'bg-red-700 hover:bg-red-800'
+                      : 'bg-blue-700 hover:bg-blue-800'
+                  }`}
                 >
                   Calculate
                 </button>
@@ -1017,7 +1229,6 @@ export function App() {
                               key={ceIdStr}
                               className="flex flex-col gap-1.5 pb-3 border-b border-gray-200 last:border-b-0 last:pb-0"
                             >
-                              {/* Linha superior: imagem + nome/condição */}
                               <div className="flex items-center gap-3">
                                 <img
                                   src={`https://static.atlasacademy.io/JP/EquipFaces/f_${ceIdStr}0.png`}
@@ -1035,7 +1246,6 @@ export function App() {
                                 </div>
                               </div>
 
-                              {/* Linha inferior: Applies to ocupando toda a largura */}
                               <div className="text-sm text-gray-900 leading-snug">
                                 Applies to:{' '}
                                 <span className="text-gray-500">
@@ -1070,7 +1280,11 @@ export function App() {
                             key={combo.id}
                             type="button"
                             onClick={() => setSelectedCombo(combo)}
-                            className="w-full text-left border border-gray-300 hover:border-blue-600 hover:bg-blue-50/40 rounded-xl p-2.5 transition-colors cursor-pointer"
+                            className={`w-full text-left border border-gray-300 rounded-xl p-2.5 transition-colors cursor-pointer ${
+                              activeTab === 'grand-duel'
+                                ? 'hover:border-red-600 hover:bg-red-50/40'
+                                : 'hover:border-blue-600 hover:bg-blue-50/40'
+                            }`}
                           >
                             <div className="flex flex-wrap gap-1.5 mb-1.5">
                               {combo.ces.map((ce) => (
@@ -1086,7 +1300,11 @@ export function App() {
                             </div>
                             <div className="text-xs text-gray-700 font-medium">
                               {combo.ces.length} CEs (+{combo.totalBonus}%) •{' '}
-                              <span className="text-blue-700 font-semibold">
+                              <span
+                                className={`font-semibold ${
+                                  activeTab === 'grand-duel' ? 'text-red-700' : 'text-blue-700'
+                                }`}
+                              >
                                 {combo.servants.length} Servant{combo.servants.length === 1 ? '' : 's'}
                               </span>
                             </div>
@@ -1106,8 +1324,28 @@ export function App() {
             <h2 className="text-xl font-semibold text-gray-900 mb-3">
               How it Work
             </h2>
-            <p className="text-xs text-gray-600 leading-relaxed">
-              Texto longo pra cacete que eu vou escrever apenas lá no final do projeto que vai explicar tintim por tintim exatamente o que cada espaço na página funciona para que e como mexer e blablablabla.
+            <p className="text-xs text-gray-600 leading-relaxed space-y-2">
+              <span className="block">
+                <strong>1. Build your team:</strong> Choose between <strong>Event</strong> or{' '}
+                <strong>Grand Duel</strong> mode. Click the slots to add your Servants, fix
+                Craft Essences (or lock a slot), and pick the active Ascension/Costume form
+                when available.
+              </span>
+              <span className="block">
+                <strong>2. Grand Duel rules:</strong> Select a target class at the top to
+                restrict your party. Your designated <strong>GRAND</strong> Servant has an
+                extra Craft Essence slot that costs <strong>0</strong>.
+              </span>
+              <span className="block">
+                <strong>3. Set your limits:</strong> Adjust your <strong>Max Cost</strong>{' '}
+                in <em>Master Config</em>, and use <strong>Servant Pool</strong> /{' '}
+                <strong>CE Pool</strong> to hide Servants or CEs you don&apos;t own.
+              </span>
+              <span className="block">
+                <strong>4. Calculate:</strong> Hit <strong>Calculate</strong> to see the
+                best Bond Bonus CEs for your current team, plus recommended{' '}
+                <strong>Servant Combos</strong> that fit within your remaining Cost.
+              </span>
             </p>
           </aside>
 
@@ -1118,6 +1356,8 @@ export function App() {
       <MasterConfigModal
         isOpen={activeModal === 'master-config'}
         onClose={() => setActiveModal(null)}
+        maxCost={maxCost}
+        onChangeMaxCost={handleChangeMaxCost}
       />
       <AddServantModal
         isOpen={activeModal === 'add-servant'}
@@ -1131,6 +1371,13 @@ export function App() {
         onToggleEventBonus={() => setIsEventBonusActive((prev) => !prev)}
         eventServer={eventServer}
         onChangeEventServer={setEventServer}
+        allowedClasses={
+          activeTab === 'grand-duel'
+            ? getAllowedClassesForGrandDuel(selectedClass)
+            : undefined
+        }
+        accentColor={activeTab === 'grand-duel' ? 'red' : 'blue'}
+        remainingCost={remainingCostForServant}
       />
       <FixCEModal
         isOpen={activeModal === 'fix-ce'}
