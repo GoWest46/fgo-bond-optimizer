@@ -10,13 +10,17 @@ import {
 } from './components/modals';
 import { getCharacterFormGroups, getCharacterFaceUrl } from './utils/characterForms';
 import { getLinkedServantIds } from './utils/servantLinks';
-import type {
-  CharacterFromDB,
-  CraftEssenceFromDB,
-  FormOptionGroup,
-  ServantSlotKey,
-  CESlotKey,
-  UserTeamDocument,
+import {
+  isLockedCESlot,
+  getLockedCECost,
+  getLockedCELabel,
+  type CharacterFromDB,
+  type CraftEssenceFromDB,
+  type FormOptionGroup,
+  type ServantSlotKey,
+  type CESlotKey,
+  type UserTeamDocument,
+  type LockedCEValue,
 } from './types/fgo';
 import { recommendCEsForTeam, type RecommendedCE } from './utils/ceOptimizer';
 import {
@@ -30,6 +34,7 @@ import {
   isClassAllowedInGrandDuel,
   type GrandDuelClass,
 } from './utils/grandDuelClasses';
+import { formatConditionLabel } from './utils/traitLabels';
 
 // Domínio público do backend no Railway (sem barra no final)
 const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
@@ -350,13 +355,9 @@ export function App() {
   );
 
   // IDs das CEs já fixadas na ficha ativa (ignorando 'locked', incluindo ceSlotG para não duplicar)
+  // IDs das CEs já fixadas na ficha ativa (ignorando slots travados, incluindo ceSlotG para não duplicar)
   const usedCEIds = ALL_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
-    .filter((val): val is string | number => val !== undefined && val !== 'locked')
-    .map((val) => String(val));
-
-  // IDs das CEs que realmente somam custo (ignora ceSlotG, cujo custo é 0)
-  const billableCEIds = BILLABLE_CE_SLOT_KEYS.map((key) => teamDoc[key][0])
-    .filter((val): val is string | number => val !== undefined && val !== 'locked')
+    .filter((val): val is string | number => val !== undefined && !isLockedCESlot(val))
     .map((val) => String(val));
 
   // Soma o custo total dos personagens + CEs faturáveis atualmente na ficha
@@ -365,8 +366,11 @@ export function App() {
     return sum + (found?.cost ?? 0);
   }, 0);
 
-  const cesCost = billableCEIds.reduce((sum, ceId) => {
-    const found = craftEssences.find((ce) => String(ce.id) === ceId);
+  const cesCost = BILLABLE_CE_SLOT_KEYS.reduce((sum, key) => {
+    const entry = teamDoc[key][0];
+    if (entry === undefined) return sum;
+    if (isLockedCESlot(entry)) return sum + getLockedCECost(entry);
+    const found = craftEssences.find((ce) => String(ce.id) === String(entry));
     return sum + (typeof found?.cost === 'number' ? found.cost : 0);
   }, 0);
 
@@ -561,13 +565,13 @@ export function App() {
   };
 
   // Trava o slot de CE alvo salvando ['locked'] na ficha ativa
-  const handleLockCESlot = () => {
-    if (!targetCESlotKey) return;
-    setTeamDoc((prev) => ({
-      ...prev,
-      [targetCESlotKey]: ['locked'],
-    }));
-  };
+  const handleLockCESlot = (lockValue: LockedCEValue = 'locked:12') => {
+  if (!targetCESlotKey) return;
+  setTeamDoc((prev) => ({
+    ...prev,
+    [targetCESlotKey]: [lockValue],
+  }));
+};
 
   // Limpa/destrava um slot de CE específico voltando para []
   const handleClearCESlot = (ceSlotKey: CESlotKey) => {
@@ -650,7 +654,7 @@ export function App() {
     const isGrandCE = ceSlotKey === 'ceSlotG';
     const isGrandMode = activeTab === 'grand-duel';
 
-    if (entry === 'locked') {
+    if (isLockedCESlot(entry)) {
       return (
         <div className="w-full rounded-xl border-2 border-gray-700 bg-gray-100 p-2 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-1">
@@ -677,6 +681,9 @@ export function App() {
           >
             <Lock className="w-5 h-5" />
             <span className="text-xs font-bold">Locked</span>
+            <span className="text-[10px] font-medium text-gray-500">
+              {getLockedCELabel(entry)}
+            </span>
           </button>
         </div>
       );
@@ -1220,9 +1227,10 @@ export function App() {
                       <div className="flex flex-col gap-4">
                         {recommendations.map((item) => {
                           const ceIdStr = String(item.ce.id);
-                          const conditionLabel = item.isUniversal
-                            ? 'Universal'
-                            : item.requiredTraits.join(' or ');
+                          const conditionLabel = formatConditionLabel(
+                            item.requiredTraits,
+                            item.isUniversal
+                          );
 
                           return (
                             <div
@@ -1286,7 +1294,7 @@ export function App() {
                                 : 'hover:border-blue-600 hover:bg-blue-50/40'
                             }`}
                           >
-                            <div className="flex flex-wrap gap-1.5 mb-1.5">
+                            <div className="flex flex-wrap gap-2">
                               {combo.ces.map((ce) => (
                                 <img
                                   key={String(ce.id)}
@@ -1294,19 +1302,9 @@ export function App() {
                                   alt={ce.name}
                                   title={ce.name}
                                   loading="lazy"
-                                  className="w-16 aspect-[128/60] rounded object-cover border border-gray-300 bg-gray-100"
+                                  className="w-24 aspect-[128/60] rounded object-cover border border-gray-300 bg-gray-100"
                                 />
                               ))}
-                            </div>
-                            <div className="text-xs text-gray-700 font-medium">
-                              {combo.ces.length} CEs (+{combo.totalBonus}%) •{' '}
-                              <span
-                                className={`font-semibold ${
-                                  activeTab === 'grand-duel' ? 'text-red-700' : 'text-blue-700'
-                                }`}
-                              >
-                                {combo.servants.length} Servant{combo.servants.length === 1 ? '' : 's'}
-                              </span>
                             </div>
                           </button>
                         ))}
@@ -1387,7 +1385,7 @@ export function App() {
         usedCEIds={usedCEIds}
         targetCESlotKey={targetCESlotKey}
         isSlotLocked={
-          targetCESlotKey ? teamDoc[targetCESlotKey][0] === 'locked' : false
+          targetCESlotKey ? isLockedCESlot(teamDoc[targetCESlotKey][0]) : false
         }
         onSelectCE={handleSelectCE}
         onLockSlot={handleLockCESlot}

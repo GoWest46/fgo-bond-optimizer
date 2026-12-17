@@ -1,6 +1,11 @@
 import { Lock, Check } from 'lucide-react';
 import { BaseModal } from './BaseModal';
-import type { CraftEssenceFromDB, CESlotKey } from '../../types/fgo';
+import {
+  LOCK_CE_OPTIONS,
+  type CraftEssenceFromDB,
+  type CESlotKey,
+  type LockedCEValue,
+} from '../../types/fgo';
 
 export function FixCEModal({
   isOpen,
@@ -21,7 +26,7 @@ export function FixCEModal({
   targetCESlotKey: CESlotKey | null;
   isSlotLocked: boolean;
   onSelectCE: (ce: CraftEssenceFromDB) => void;
-  onLockSlot: () => void;
+  onLockSlot: (lockValue: LockedCEValue) => void;
 }) {
   return (
     <BaseModal
@@ -31,22 +36,25 @@ export function FixCEModal({
       maxWidthClass="max-w-2xl"
     >
       <div className="space-y-4">
-        <div>
-          <button
-            type="button"
-            onClick={() => {
-              onLockSlot();
-              onClose();
-            }}
-            className={`inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full border-2 text-xs font-semibold transition-colors cursor-pointer ${
-              isSlotLocked
-                ? 'bg-gray-800 border-gray-800 text-white'
-                : 'border-gray-600 text-gray-700 hover:bg-gray-100'
-            }`}
-          >
-            <Lock className="w-3.5 h-3.5" />
-            lock this slot
-          </button>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {LOCK_CE_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => {
+                onLockSlot(opt.value);
+                onClose();
+              }}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border-2 text-xs font-bold transition-colors cursor-pointer ${
+                isSlotLocked
+                  ? 'bg-gray-800 border-gray-800 text-white hover:bg-gray-700'
+                  : 'border-gray-800 bg-gray-100 hover:bg-gray-200 text-gray-800'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{opt.label}</span>
+            </button>
+          ))}
         </div>
 
         <div className="h-72 overflow-y-auto rounded-xl border-2 border-gray-300 bg-gray-50 p-3">
