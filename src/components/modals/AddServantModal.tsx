@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
-import { Check, Search, X } from 'lucide-react';
+import { Check, Search, Sparkles, X } from 'lucide-react';
 import { BaseModal } from './BaseModal';
 import { getCharacterFaceUrl } from '../../utils/characterForms';
 import type { CharacterFromDB, ServantSlotKey } from '../../types/fgo';
+import { getServantEventBonus, type EventServer } from '../../data/eventBonus';
 
 const SERVANT_CLASSES = [
   'Saber',
@@ -22,6 +23,10 @@ const SERVANT_CLASSES = [
   'Shielder',
 ] as const;
 
+function normalizeClassName(cls: string): string {
+  return cls.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
 export function AddServantModal({
   isOpen,
   onClose,
@@ -30,6 +35,10 @@ export function AddServantModal({
   usedCharacterIds,
   targetSlotKey,
   onSelectCharacter,
+  isEventBonusActive,
+  onToggleEventBonus,
+  eventServer,
+  onChangeEventServer,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -38,6 +47,10 @@ export function AddServantModal({
   usedCharacterIds: string[];
   targetSlotKey: ServantSlotKey | null;
   onSelectCharacter: (character: CharacterFromDB) => void;
+  isEventBonusActive: boolean;
+  onToggleEventBonus: () => void;
+  eventServer: EventServer;
+  onChangeEventServer: (server: EventServer) => void;
 }) {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedClasses, setSelectedClasses] = useState<string[]>([]);
@@ -59,21 +72,42 @@ export function AddServantModal({
     .toLowerCase()
     .replace(/[()]/g, '');
 
-  const filteredCharacters = characters.filter((c) => {
-    const lowerName = c.name.toLowerCase();
-    const cleanFullName = lowerName.replace(/[()]/g, '').replace(/\s+/g, ' ');
-    const matchesName =
-      normalizedQuery === '' ||
-      cleanFullName.startsWith(normalizedQuery) ||
-      lowerName
-        .split(/[\s\-()]+/)
-        .filter(Boolean)
-        .some((word) => word.startsWith(normalizedQuery));
+  const normalizedSelectedClasses = selectedClasses.map(normalizeClassName);
 
-    const matchesClass =
-      selectedClasses.length === 0 || selectedClasses.includes(c.class);
-    return matchesName && matchesClass;
-  });
+  const filteredCharacters = characters
+    .filter((c) => {
+      const lowerName = c.name.toLowerCase();
+      const cleanFullName = lowerName.replace(/[()]/g, '').replace(/\s+/g, ' ');
+      const matchesName =
+        normalizedQuery === '' ||
+        cleanFullName.startsWith(normalizedQuery) ||
+        lowerName
+          .split(/[\s\-()]+/)
+          .filter(Boolean)
+          .some((word) => word.startsWith(normalizedQuery));
+
+      const matchesClass =
+        normalizedSelectedClasses.length === 0 ||
+        normalizedSelectedClasses.includes(normalizeClassName(c.class));
+
+      const matchesEventBonus =
+        !isEventBonusActive ||
+        getServantEventBonus(c.id, eventServer) !== null;
+
+      return matchesName && matchesClass && matchesEventBonus;
+    })
+    .sort((a, b) => {
+      const dexRawA = String((a as { dex?: string | number }).dex ?? '');
+      const dexRawB = String((b as { dex?: string | number }).dex ?? '');
+      const dexA = Number(dexRawA.replace(/\D/g, ''));
+      const dexB = Number(dexRawB.replace(/\D/g, ''));
+
+      if (!Number.isNaN(dexA) && !Number.isNaN(dexB) && dexA !== dexB) {
+        return dexA - dexB;
+      }
+
+      return dexRawA.localeCompare(dexRawB, undefined, { numeric: true });
+    });
 
   return (
     <BaseModal
@@ -102,6 +136,44 @@ export function AddServantModal({
             >
               <X className="w-4 h-4" />
             </button>
+          )}
+        </div>
+
+        {/* Filtro Event Bonus (JP / NA) */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleEventBonus}
+            className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full border-2 border-blue-600 font-medium text-sm transition-colors cursor-pointer ${
+              isEventBonusActive
+                ? 'bg-blue-600 text-white'
+                : 'bg-white text-blue-700 hover:bg-blue-50'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            Event Bonus
+          </button>
+
+          {isEventBonusActive && (
+            <div className="flex items-center gap-1.5">
+              {(['JP', 'NA'] as const).map((server) => {
+                const isSelected = eventServer === server;
+                return (
+                  <button
+                    key={server}
+                    type="button"
+                    onClick={() => onChangeEventServer(server)}
+                    className={`px-3.5 py-1 rounded-full border-2 border-blue-600 text-xs font-semibold transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white text-blue-700 hover:bg-blue-50'
+                    }`}
+                  >
+                    {server}
+                  </button>
+                );
+              })}
+            </div>
           )}
         </div>
 
@@ -145,6 +217,9 @@ export function AddServantModal({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {filteredCharacters.map((char) => {
                 const isAlreadyInTeam = usedCharacterIds.includes(char.id);
+                const eventBonus = isEventBonusActive
+                  ? getServantEventBonus(char.id, eventServer)
+                  : null;
 
                 return (
                   <button
@@ -178,11 +253,20 @@ export function AddServantModal({
                       </div>
                     </div>
 
-                    {isAlreadyInTeam && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-gray-200 text-gray-600 shrink-0">
-                        <Check className="w-3 h-3" />
-                        No time
-                      </span>
+                    {(isAlreadyInTeam || eventBonus !== null) && (
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        {isAlreadyInTeam && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-gray-200 text-gray-600">
+                            <Check className="w-3 h-3" />
+                            No time
+                          </span>
+                        )}
+                        {eventBonus !== null && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold">
+                            +{eventBonus}%
+                          </span>
+                        )}
+                      </div>
                     )}
                   </button>
                 );

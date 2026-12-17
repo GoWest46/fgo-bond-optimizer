@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Plus, ArrowLeftRight, Trash2, Settings, Sparkles, X, Lock } from 'lucide-react';
+import { Plus, ArrowLeftRight, Trash2, Settings, X, Lock } from 'lucide-react';
 import {
   MasterConfigModal,
   AddServantModal,
@@ -31,6 +31,7 @@ const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
 const TEAM_STORAGE_KEY = 'fgo_user_team_document_v1';
 const ORDER_STORAGE_KEY = 'fgo_user_slot_order_v1';
 const BANNED_SERVANTS_STORAGE_KEY = 'fgo_user_banned_servants_v1';
+const BANNED_CES_STORAGE_KEY = 'fgo_user_banned_ces_v1';
 
 const GRAND_DUEL_CLASSES = [
   'Saber',
@@ -163,6 +164,20 @@ export function App() {
     return [];
   });
 
+  // Ban-list universal de CEs desmarcadas na CE Pool (lista de IDs)
+  const [bannedCEIds, setBannedCEIds] = useState<string[]>(() => {
+    try {
+      const savedBanned = localStorage.getItem(BANNED_CES_STORAGE_KEY);
+      if (savedBanned) {
+        const parsed = JSON.parse(savedBanned);
+        if (Array.isArray(parsed)) return parsed.map(String);
+      }
+    } catch {
+      // Fallback para lista vazia (todas permitidas)
+    }
+    return [];
+  });
+
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [targetSlotKey, setTargetSlotKey] = useState<ServantSlotKey | null>(null);
   const [targetCESlotKey, setTargetCESlotKey] = useState<CESlotKey | null>(null);
@@ -182,6 +197,10 @@ export function App() {
   useEffect(() => {
     localStorage.setItem(BANNED_SERVANTS_STORAGE_KEY, JSON.stringify(bannedCharacterIds));
   }, [bannedCharacterIds]);
+
+  useEffect(() => {
+    localStorage.setItem(BANNED_CES_STORAGE_KEY, JSON.stringify(bannedCEIds));
+  }, [bannedCEIds]);
 
   // Carrega os personagens e Craft Essences do Supabase via Backend
   useEffect(() => {
@@ -224,7 +243,7 @@ export function App() {
     setRecommendations(null);
     setServantCombos(null);
     setSelectedCombo(null);
-  }, [teamDoc, slotOrder, bannedCharacterIds]);
+  }, [teamDoc, slotOrder, bannedCharacterIds, bannedCEIds]);
 
   // IDs dos personagens já presentes na ficha do usuário (para impedir duplicatas)
   const usedCharacterIds = PLAYER_SERVANT_SLOTS.map((key) => teamDoc[key].char?.id).filter(
@@ -269,6 +288,31 @@ export function App() {
           const slotChar = next[slotKey].char;
           if (slotChar && linkedIds.includes(slotChar.id)) {
             next[slotKey] = { char: null };
+            changed = true;
+          }
+        }
+
+        return changed ? next : prev;
+      });
+    }
+  };
+
+  const handleToggleCEBan = (ceId: string) => {
+    const isCurrentlyBanned = bannedCEIds.includes(ceId);
+
+    if (isCurrentlyBanned) {
+      setBannedCEIds((prev) => prev.filter((id) => id !== ceId));
+    } else {
+      setBannedCEIds((prev) => Array.from(new Set([...prev, ceId])));
+
+      setTeamDoc((prev) => {
+        let changed = false;
+        const next = { ...prev };
+
+        for (const ceSlotKey of ALL_CE_SLOT_KEYS) {
+          const entry = next[ceSlotKey][0];
+          if (entry !== undefined && entry !== 'locked' && String(entry) === ceId) {
+            next[ceSlotKey] = [];
             changed = true;
           }
         }
@@ -440,6 +484,7 @@ export function App() {
       craftEssences,
       teamDoc,
       usedCEIds,
+      bannedCEIds,
     });
     setRecommendations(result);
 
@@ -597,41 +642,8 @@ export function App() {
                 
                 {/* Lado Esquerdo: muda conforme a aba ativa */}
                 {activeTab === 'event' ? (
-                  <div className="flex flex-col items-start gap-2">
-                    <button
-                      onClick={() => setIsEventBonusActive((prev) => !prev)}
-                      className={`flex items-center gap-1.5 px-4 py-1.5 rounded-full border-2 border-blue-600 font-medium text-sm transition-colors cursor-pointer ${
-                        isEventBonusActive
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-white text-blue-700 hover:bg-blue-50'
-                      }`}
-                    >
-                      <Sparkles className="w-4 h-4" />
-                      Event Bonus
-                    </button>
-
-                    {isEventBonusActive && (
-                      <div className="flex items-center gap-2">
-                        {(['JP', 'NA'] as const).map((server) => {
-                          const isSelected = eventServer === server;
-                          return (
-                            <button
-                              key={server}
-                              onClick={() => setEventServer(server)}
-                              className={`px-4 py-1 rounded-full border-2 border-blue-600 text-xs font-semibold transition-colors cursor-pointer ${
-                                isSelected
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-white text-blue-700 hover:bg-blue-50'
-                              }`}
-                            >
-                              {server}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ) : (
+               <div />
+             ) : (
                   <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                     {GRAND_DUEL_CLASSES.map((cls) => {
                       const isSelected = selectedClass === cls;
@@ -1115,6 +1127,10 @@ export function App() {
         usedCharacterIds={usedCharacterIds}
         targetSlotKey={targetSlotKey}
         onSelectCharacter={handleSelectCharacter}
+        isEventBonusActive={isEventBonusActive}
+        onToggleEventBonus={() => setIsEventBonusActive((prev) => !prev)}
+        eventServer={eventServer}
+        onChangeEventServer={setEventServer}
       />
       <FixCEModal
         isOpen={activeModal === 'fix-ce'}
@@ -1140,6 +1156,10 @@ export function App() {
       <CEPoolModal
         isOpen={activeModal === 'ce-pool'}
         onClose={() => setActiveModal(null)}
+        craftEssences={craftEssences}
+        isLoading={isLoadingCEs}
+        bannedCEIds={bannedCEIds}
+        onToggleCEBan={handleToggleCEBan}
       />
       <ChangeOrderModal
         isOpen={activeModal === 'change-order'}
