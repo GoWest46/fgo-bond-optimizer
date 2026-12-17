@@ -18,6 +18,12 @@ import type {
   CESlotKey,
   UserTeamDocument,
 } from './types/fgo';
+import { recommendCEsForTeam, type RecommendedCE } from './utils/ceOptimizer';
+import {
+  findServantCombos,
+  type ServantComboResult,
+} from './utils/servantComboOptimizer';
+import { ServantComboModal } from './components/modals/ServantComboModal';
 
 // Domínio público do backend no Railway (sem barra no final)
 const API_BASE_URL = 'https://fgo-bond-optimizer-api-production.up.railway.app';
@@ -160,6 +166,9 @@ export function App() {
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [targetSlotKey, setTargetSlotKey] = useState<ServantSlotKey | null>(null);
   const [targetCESlotKey, setTargetCESlotKey] = useState<CESlotKey | null>(null);
+  const [recommendations, setRecommendations] = useState<RecommendedCE[] | null>(null);
+  const [servantCombos, setServantCombos] = useState<ServantComboResult[] | null>(null);
+  const [selectedCombo, setSelectedCombo] = useState<ServantComboResult | null>(null);
 
   // Persiste ficha, ordem e ban-list no navegador
   useEffect(() => {
@@ -210,6 +219,12 @@ export function App() {
   const availableCharacters = characters.filter(
     (char) => !bannedCharacterIds.includes(char.id)
   );
+
+  useEffect(() => {
+    setRecommendations(null);
+    setServantCombos(null);
+    setSelectedCombo(null);
+  }, [teamDoc, slotOrder, bannedCharacterIds]);
 
   // IDs dos personagens já presentes na ficha do usuário (para impedir duplicatas)
   const usedCharacterIds = PLAYER_SERVANT_SLOTS.map((key) => teamDoc[key].char?.id).filter(
@@ -418,6 +433,24 @@ export function App() {
   const handleEmptyAll = () => {
     setTeamDoc(createEmptyTeamDocument());
     setSlotOrder(DEFAULT_SLOT_ORDER);
+  };
+
+  const handleCalculate = () => {
+    const result = recommendCEsForTeam({
+      craftEssences,
+      teamDoc,
+      usedCEIds,
+    });
+    setRecommendations(result);
+
+    const combos = findServantCombos({
+      craftEssences,
+      recommendedCEs: result,
+      availableCharacters,
+      usedCharacterIds,
+      teamDoc,
+    });
+    setServantCombos(combos);
   };
 
   // Renderiza o quadradinho de CE (vazio, travado como 'Locked', ou preenchido com a Craft)
@@ -911,13 +944,147 @@ export function App() {
 
               </div>
 
-              {/* Botão Principal: Calculate */}
-              <button
-                onClick={() => alert('Aqui rodará o cálculo de otimização!')}
-                className="w-full md:w-72 py-3 px-6 bg-blue-700 hover:bg-blue-800 text-white font-semibold text-lg rounded-xl shadow-sm transition-colors cursor-pointer"
-              >
-                Calculate
-              </button>
+              {/* Botão Principal: Calculate -> Substituído pelos cards Recommended e Servant Combos */}
+              {recommendations === null ? (
+                <button
+                  onClick={handleCalculate}
+                  className="w-full md:w-72 py-3 px-6 bg-blue-700 hover:bg-blue-800 text-white font-semibold text-lg rounded-xl shadow-sm transition-colors cursor-pointer"
+                >
+                  Calculate
+                </button>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  {/* Coluna Esquerda: Recommended CEs */}
+                  <div className="w-full border-2 border-gray-800 rounded-2xl p-5 bg-white">
+                    {/* Cabeçalho: título sublinhado + botões */}
+                    <div className="flex items-start justify-between gap-3 mb-4">
+                      <div className="border-b-2 border-gray-500 pb-1 pr-6">
+                        <h2 className="text-2xl font-normal text-gray-900 leading-none">
+                          Recommended
+                        </h2>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleCalculate}
+                          className="px-3 py-1 rounded-full border border-gray-800 text-xs font-medium hover:bg-gray-100 transition-colors cursor-pointer"
+                        >
+                          Recalculate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecommendations(null);
+                            setServantCombos(null);
+                            setSelectedCombo(null);
+                          }}
+                          title="Fechar recomendações"
+                          className="p-1 rounded-full border border-gray-300 text-gray-500 hover:text-red-600 hover:border-red-500 transition-colors cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Lista de CEs recomendadas */}
+                    {recommendations.length === 0 ? (
+                      <p className="text-sm text-gray-500">
+                        Nenhuma Craft Essence encontrada para os Servants atuais. Adicione ao menos um Servant ao time.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-4">
+                        {recommendations.map((item) => {
+                          const ceIdStr = String(item.ce.id);
+                          const conditionLabel = item.isUniversal
+                            ? 'Universal'
+                            : item.requiredTraits.join(' or ');
+
+                          return (
+                            <div
+                              key={ceIdStr}
+                              className="flex flex-col gap-1.5 pb-3 border-b border-gray-200 last:border-b-0 last:pb-0"
+                            >
+                              {/* Linha superior: imagem + nome/condição */}
+                              <div className="flex items-center gap-3">
+                                <img
+                                  src={`https://static.atlasacademy.io/JP/EquipFaces/f_${ceIdStr}0.png`}
+                                  alt={item.ce.name}
+                                  loading="lazy"
+                                  className="w-28 sm:w-32 aspect-[128/60] rounded-lg object-cover border border-gray-300 bg-gray-100 shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-base font-medium text-gray-900 leading-tight">
+                                    {item.ce.name}
+                                  </div>
+                                  <div className="text-sm text-gray-500 leading-snug">
+                                    {conditionLabel} +{item.bonusPerServant}%
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Linha inferior: Applies to ocupando toda a largura */}
+                              <div className="text-sm text-gray-900 leading-snug">
+                                Applies to:{' '}
+                                <span className="text-gray-500">
+                                  {item.isUniversal
+                                    ? 'All'
+                                    : item.affectedServants.join(', ')}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Coluna Direita: Servant Combos */}
+                  <div className="w-full border-2 border-gray-800 rounded-2xl p-5 bg-white">
+                    <div className="border-b-2 border-gray-500 pb-1 pr-6 mb-4 inline-block">
+                      <h2 className="text-2xl font-normal text-gray-900 leading-none">
+                        Servant Combos
+                      </h2>
+                    </div>
+
+                    {!servantCombos || servantCombos.length === 0 ? (
+                      <p className="text-sm text-gray-500">
+                        Nenhum combo de CEs condicionais encontrado para os slots disponíveis.
+                      </p>
+                    ) : (
+                      <div className="flex flex-col gap-3">
+                        {servantCombos.map((combo) => (
+                          <button
+                            key={combo.id}
+                            type="button"
+                            onClick={() => setSelectedCombo(combo)}
+                            className="w-full text-left border border-gray-300 hover:border-blue-600 hover:bg-blue-50/40 rounded-xl p-2.5 transition-colors cursor-pointer"
+                          >
+                            <div className="flex flex-wrap gap-1.5 mb-1.5">
+                              {combo.ces.map((ce) => (
+                                <img
+                                  key={String(ce.id)}
+                                  src={`https://static.atlasacademy.io/JP/EquipFaces/f_${String(ce.id)}0.png`}
+                                  alt={ce.name}
+                                  title={ce.name}
+                                  loading="lazy"
+                                  className="w-16 aspect-[128/60] rounded object-cover border border-gray-300 bg-gray-100"
+                                />
+                              ))}
+                            </div>
+                            <div className="text-xs text-gray-700 font-medium">
+                              {combo.ces.length} CEs (+{combo.totalBonus}%) •{' '}
+                              <span className="text-blue-700 font-semibold">
+                                {combo.servants.length} Servant{combo.servants.length === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
             </div>
           </div>
@@ -982,6 +1149,11 @@ export function App() {
         characters={characters}
         craftEssences={craftEssences}
         onSwapAdjacentSlots={handleSwapAdjacentSlots}
+      />
+      
+      <ServantComboModal
+        combo={selectedCombo}
+        onClose={() => setSelectedCombo(null)}
       />
     </div>
   );
